@@ -10,6 +10,14 @@ Download a signed APK from the release (when available) or the CI test artifact.
 
 CI debug artifacts are signed with a temporary debug key: replacing a differently signed APK requires uninstalling first. Stable release signing requires the four GitHub Actions secrets documented below.
 
+## Testing the preview
+
+- Russian, English and Polish layouts; by default hold and release the language key to switch. Polish diacritics and extra symbols are available by holding the relevant key.
+- Correction waits 3 seconds by default (0.5–5 configurable). Known high-confidence typos are auto-corrected; fuzzy dictionary candidates need a tap. Use ✓ to analyze immediately and ↶ to undo.
+- The toolbar has an explicit local private mode. Password, numeric, unknown/non-text and no-suggestions/no-learning editors disable analysis.
+- Persistent adaptation, learning from prior messages, user-dictionary import/export, clipboard history and automatic updates are **not implemented** yet. No raw text is persisted.
+- Real-device compatibility and response times remain unverified. Unknown/unsupported editor semantics can cause corrections to be skipped.
+
 ## Build
 
 Requirements: Java 17, Gradle 8.11.1, SDK Platform 35, Android NDK r27c (27.2.12479018), Rust stable and Android ARM64 target.
