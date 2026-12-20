@@ -1,0 +1,19 @@
+[package]
+name = "quickkeyboard_engine"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Local conservative multilingual text correction for QuickKeyboard"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+jni = "0.21.1"
+cesu8 = "1.1.0"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = "symbols"
+codegen-units = 1
