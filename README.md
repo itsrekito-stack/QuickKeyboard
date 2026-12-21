@@ -2,7 +2,7 @@
 
 An original, offline Android keyboard with an independent Rust text engine and Kotlin IME.
 
-**0.1.1 is a test preview.** It is intended for real-device feedback, not production typing of important text. Android 8.0+ (ARM64, x86_64); Android 17 physical-device validation is pending.
+**0.1.2 is a test preview.** It is intended for real-device feedback, not production typing of important text. Android 8.0+ (ARM64, x86_64); Android 17 physical-device validation is pending.
 
 ## Install
 
@@ -13,8 +13,8 @@ CI debug artifacts are signed with a temporary debug key: replacing a differentl
 ## Testing the preview
 
 - Russian, English and Polish layouts; by default hold and release the language key to switch. Polish diacritics and extra symbols are available by holding the relevant key.
-- Correction waits 3 seconds by default (0.5–5 configurable). Known high-confidence typos are auto-corrected; fuzzy dictionary candidates need a tap. Use ✓ to analyze immediately and ↶ to undo.
-- The toolbar has an explicit local private mode. Password, numeric, unknown/non-text and no-suggestions/no-learning editors disable analysis.
+- Correction waits 1.5 seconds by default (0.5–5 configurable). Reviewed typos and unique high-confidence single-edit dictionary matches are auto-corrected; ambiguous candidates need a tap. Use ✓ to analyze immediately and ↶ to undo.
+- The toolbar has an explicit local private mode. Password, URL, email, numeric and unknown/non-text editors disable analysis. No-learning and private mode still permit offline correction; no input is persisted. Ordinary no-suggestions fields are respected, except explicitly identified search actions.
 - Persistent adaptation, learning from prior messages, user-dictionary import/export, clipboard history and automatic updates are **not implemented** yet. No raw text is persisted.
 - Real-device compatibility and response times remain unverified. Unknown/unsupported editor semantics can cause corrections to be skipped.
 

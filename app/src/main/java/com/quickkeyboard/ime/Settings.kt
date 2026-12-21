@@ -28,7 +28,7 @@ object Settings {
         runCatching { prefs(context).getBoolean(key, default) }.getOrDefault(default)
 
     fun delayMs(context: Context): Long =
-        int(context, KEY_DELAY, 3000).coerceIn(500, 5000).toLong()
+        int(context, KEY_DELAY, 1500).coerceIn(500, 5000).toLong()
     fun correctionMode(context: Context): String =
         str(context, KEY_MODE, "auto").takeIf { it in listOf("auto", "suggest", "off") } ?: "auto"
     fun privateMode(context: Context): Boolean = bool(context, KEY_PRIVATE, false)

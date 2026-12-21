@@ -50,6 +50,7 @@ class KeyboardView(context: Context, private val listener: Listener) : LinearLay
     private var numericMode = false
     private var sensitive = false
     private var privateMode = Settings.privateMode(context)
+    private var editorPrivate = false
     private var enterLabel = "↵"
     private var canUndo = false
     private var suggestion: String? = null
@@ -97,7 +98,12 @@ class KeyboardView(context: Context, private val listener: Listener) : LinearLay
     fun setPrivateMode(enabled: Boolean) {
         if (privateMode == enabled) return
         privateMode = enabled
-        if (enabled) { suggestion = null; canUndo = false }
+        if (extras.isEmpty()) buildToolbar()
+    }
+
+    fun setEditorPrivate(enabled: Boolean) {
+        if (editorPrivate == enabled) return
+        editorPrivate = enabled
         if (extras.isEmpty()) buildToolbar()
     }
 
@@ -215,20 +221,19 @@ class KeyboardView(context: Context, private val listener: Listener) : LinearLay
             return
         }
         barItem("⚙", "QuickKeyboard settings", true, .8f) { listener.onSettings() }
-        val canCorrect = !sensitive && !privateMode && Settings.correctionMode(context) != "off"
+        val canCorrect = !sensitive && Settings.correctionMode(context) != "off"
         barItem("✓", "Correct text", canCorrect, .8f) { listener.onCorrect() }
-        barItem(suggestion ?: if (sensitive || privateMode) "Private" else "QuickKeyboard",
+        barItem(suggestion ?: if (sensitive) "Protected" else if (canCorrect) "Autocorrect on" else "Autocorrect off",
             suggestion?.let { "Apply suggestion: $it" } ?: "Correction status",
             canCorrect && suggestion != null, 3f, suggestion != null) {
             listener.onApplySuggestion()
         }
         barItem("↶", "Undo last correction", canUndo && !sensitive, .8f, canUndo) { listener.onUndo() }
-        barItem(if (privateMode || sensitive) "●" else "○",
-            if (privateMode || sensitive) "Private mode on" else "Enable private mode",
-            !sensitive, .8f, privateMode) {
+        barItem(if (privateMode || editorPrivate || sensitive) "●" else "○",
+            if (editorPrivate) "Editor requests private mode" else if (privateMode || sensitive) "Private mode on" else "Enable private mode",
+            !sensitive && !editorPrivate, .8f, privateMode || editorPrivate) {
             privateMode = !privateMode
             Settings.prefs(context).edit().putBoolean(Settings.KEY_PRIVATE, privateMode).apply()
-            if (privateMode) { suggestion = null; canUndo = false }
             listener.onPrivateModeChanged(privateMode)
             buildToolbar()
         }

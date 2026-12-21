@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.2 — autocorrection preview
+
+- Auto-correct unique high-confidence single-edit matches after the idle delay, plus reviewed typos.
+- Expanded the initial Russian vocabulary; ambiguous words remain suggestions.
+- No-learning and private mode permit offline correction; protected fields still disable analysis.
+- Preserve ownership across delayed selection acknowledgments, and safely fall back when range replacement is unsupported.
+- Default idle delay is now 1.5 seconds; existing preference is preserved.
+
 ## 0.1.1 — startup hotfix preview
 
 - Simplified settings window startup; guarded preference and input-method status reads.

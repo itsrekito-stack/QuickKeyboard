@@ -83,7 +83,7 @@ class SettingsActivity : Activity() {
         }
 
         root.addView(label("QuickKeyboard", 28, fg, true))
-        root.addView(label("Local keyboard  •  v0.1.1", 14, muted))
+        root.addView(label("Local keyboard  •  v0.1.2", 14, muted))
         heading("Keyboard setup")
         status = label("", 14, muted)
         root.addView(status)
@@ -134,7 +134,7 @@ class SettingsActivity : Activity() {
 
         heading("Privacy")
         toggle("Private mode", Settings.KEY_PRIVATE, Settings.privateMode(this))
-        root.addView(label("Text is processed on-device. Password fields and private mode disable correction. This version does not persist entered text.", 14, muted))
+        root.addView(label("Text is processed on-device. Private mode does not disable offline correction. Passwords and other protected fields are never analyzed. Entered text is not persisted.", 14, muted))
         action("Restore default preferences") {
             Settings.prefs(this).edit().clear().apply()
             recreate()

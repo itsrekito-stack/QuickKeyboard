@@ -71,9 +71,37 @@ sleep 3
 grep -q "$PACKAGE/.QuickImeService" smoke-ime.txt
 "$ADB" shell uiautomator dump /sdcard/quickkeyboard-ime.xml
 "$ADB" pull /sdcard/quickkeyboard-ime.xml smoke-ime.xml
+# Exercise actual keyboard taps (including an unlisted fuzzy typo).
+python3 - "$ADB" <<'PYTEST'
+import re, subprocess, sys, time, xml.etree.ElementTree as ET
+adb = sys.argv[1]
+nodes = list(ET.parse("smoke-ime.xml").iter("node"))
+def center(node):
+    x1, y1, x2, y2 = map(int, re.findall(r'\d+', node.get("bounds", "")))
+    return (x1+x2)//2, (y1+y2)//2
+keys = {}
+for n in nodes:
+    t = n.get("text", "")
+    if len(t) == 1 and t.isalpha() and n.get("clickable") == "true":
+        keys[t] = center(n)
+    if n.get("content-desc") == "Space":
+        keys[" "] = center(n)
+assert all(c in keys for c in "привнт "), "Russian keyboard keys unavailable"
+cmd = "; ".join(f"input tap {keys[c][0]} {keys[c][1]}" for c in "привнт ")
+subprocess.run([adb, "shell", cmd], check=True)
+time.sleep(4)
+subprocess.run([adb, "shell", "uiautomator", "dump", "/sdcard/quickkeyboard-correction.xml"], check=True)
+subprocess.run([adb, "pull", "/sdcard/quickkeyboard-correction.xml", "smoke-correction.xml"], check=True)
+for n in ET.parse("smoke-correction.xml").iter("node"):
+    if n.get("content-desc") == "QuickKeyboard test field":
+        assert n.get("text", "").strip() == "привет", "Automatic fuzzy correction failed"
+        break
+else:
+    raise AssertionError("Correction test field unavailable")
+PYTEST
 "$ADB" logcat -d -s AndroidRuntime > smoke-logcat.txt
 if grep -q 'Process: com.quickkeyboard.ime' smoke-logcat.txt; then
     cat smoke-logcat.txt >&2
     exit 1
 fi
-echo "Android 35 startup and IME selection passed"
+echo "Android 35 startup, IME selection and fuzzy correction passed"

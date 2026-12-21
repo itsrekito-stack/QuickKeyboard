@@ -127,8 +127,8 @@ fn safe_replacement(word: &str) -> Option<&'static str> {
         .find_map(|(typo, fix)| (*typo == word).then_some(*fix))
 }
 
-/// Correct only explicitly reviewed, high-confidence typos. An arbitrary token
-/// which merely looks similar to a common word MUST remain unchanged here.
+/// Correct reviewed typos and high-confidence, single-edit dictionary matches.
+/// Ambiguous matches remain suggestions; low-confidence unknown words are preserved.
 /// The IME is responsible for delay, input snapshots, undo, sensitive fields,
 /// and verifying that it still owns the text before any replacement.
 pub fn correct(text: &str) -> String {
@@ -143,7 +143,7 @@ pub fn correct(text: &str) -> String {
             let style = casing(word)?;
             let lower = word.to_lowercase();
             // The common all-uppercase case is intentionally not touched.
-            let fixed = safe_replacement(&lower)?;
+            let fixed = safe_replacement(&lower).or_else(|| confident_replacement(&lower))?;
             Some((before, styled(fixed, style), after))
         });
         if let Some((before, fixed, after)) = fix {
@@ -237,6 +237,53 @@ fn distance(a: &str, b: &str) -> u16 {
     previous[b.len()]
 }
 
+/// A conservative single-edit gate. Match only a unique high-confidence
+/// candidate; do not auto-complete prefixes or substitute ambiguous vocabulary.
+fn confident_replacement(word: &str) -> Option<&'static str> {
+    let len = word.chars().count();
+    let token_script = word_script(word)?;
+    if len < 4 || known(word) || WORDS.iter().any(|(w, _)| w.starts_with(word)) {
+        return None;
+    }
+    let mut best: Option<(u16, &'static str)> = None;
+    let mut runner_up = u16::MAX;
+    for &(candidate, _) in WORDS {
+        if word_script(candidate) != Some(token_script)
+            || len.abs_diff(candidate.chars().count()) > 1
+        {
+            continue;
+        }
+        let cost = distance(word, candidate);
+        // Include competing less-frequent words when checking ambiguity.
+        if cost > 125 {
+            continue;
+        }
+        if best.is_some_and(|(_, w)| w == candidate) {
+            continue;
+        }
+        if best.is_none_or(|(score, _)| cost < score) {
+            if let Some((score, _)) = best {
+                runner_up = runner_up.min(score);
+            }
+            best = Some((cost, candidate));
+        } else {
+            runner_up = runner_up.min(cost);
+        }
+    }
+    let (cost, candidate) = best?;
+    if runner_up < cost + 25 {
+        return None;
+    }
+    // Neighbor substitutions/transpositions, diacritics, or a single insertion
+    // or deletion on longer words. Arbitrary same-length substitutions are
+    // suggestion-only because they may be valid unlisted vocabulary.
+    if cost <= 60 || (cost == 100 && len >= 5 && len != candidate.chars().count()) {
+        Some(candidate)
+    } else {
+        None
+    }
+}
+
 fn candidates(word: &str, previous: &str) -> Vec<String> {
     let (style, lower) = match casing(word) {
         Some(style) => (style, word.to_lowercase()),
@@ -283,7 +330,7 @@ fn candidates(word: &str, previous: &str) -> Vec<String> {
 }
 
 /// Return up to three suggestions for the last ordinary word in the given
-/// text; suggestions never cause automatic fuzzy replacement.
+/// text; ambiguous suggestions require an explicit confirmation.
 pub fn suggest(text: &str) -> Vec<String> {
     if text.len() > MAX_INPUT_BYTES {
         return vec![];
@@ -400,8 +447,14 @@ mod tests {
     }
 
     #[test]
-    fn fuzzy_unknowns_are_never_auto_applied() {
-        assert_eq!(correct("кноппка langugae xyzzy"), "кноппка langugae xyzzy");
+    fn high_confidence_fuzzy_typos_and_unknowns() {
+        assert_eq!(correct("кноппка langugae xyzzy"), "кнопка language xyzzy");
+        assert_eq!(
+            correct("приве клавиатур не знаю test"),
+            "приве клавиатур не знаю test"
+        );
+        assert_eq!(correct("привнт теллефон"), "привет телефон");
+        assert_eq!(correct("настрофки проверрка"), "настройки проверка");
         assert!(suggest("кноппка").contains(&"кнопка".to_owned()));
         assert!(suggest("langugae").contains(&"language".to_owned()));
     }

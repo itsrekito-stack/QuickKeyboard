@@ -26,6 +26,8 @@ class QuickImeService : InputMethodService(), KeyboardView.Listener {
     private val revision = AtomicLong(0)
     private var keyboard: KeyboardView? = null
     private var fieldProtected = true
+    private var noLearning = false
+    private val selectionTrail = SelectionTrail()
     private var active = false
     private var visible = false
     private var text = ""
@@ -65,6 +67,7 @@ class QuickImeService : InputMethodService(), KeyboardView.Listener {
         clearOwnership()
         active = true
         fieldProtected = isProtected(attribute)
+        noLearning = requestsPrivacy(attribute)
         lastSelectionStart = attribute?.initialSelStart ?: -1
         lastSelectionEnd = attribute?.initialSelEnd ?: -1
         super.onStartInput(attribute, restarting)
@@ -75,6 +78,7 @@ class QuickImeService : InputMethodService(), KeyboardView.Listener {
         active = true
         visible = true
         fieldProtected = isProtected(info)
+        noLearning = requestsPrivacy(info)
         lastSelectionStart = info?.initialSelStart ?: -1
         lastSelectionEnd = info?.initialSelEnd ?: -1
         super.onStartInputView(info, restarting)
@@ -127,20 +131,23 @@ class QuickImeService : InputMethodService(), KeyboardView.Listener {
         candidatesStart: Int, candidatesEnd: Int
     ) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        if (ownerEnd >= 0 && selectionTrail.acknowledge(oldSelStart, oldSelEnd, newSelStart, newSelEnd)) {
+            // A delayed acknowledgement of our own typing must not reset the predicted cursor.
+            return
+        }
         lastSelectionStart = newSelStart
         lastSelectionEnd = newSelEnd
-        if (ownerEnd >= 0 && (newSelStart != ownerEnd || newSelEnd != ownerEnd)) {
-            // Err towards cancellation even if an unusual editor reports a delayed selection update.
-            clearOwnership()
-        }
+        if (ownerEnd >= 0 && (newSelStart != ownerEnd || newSelEnd != ownerEnd)) clearOwnership()
     }
 
     private fun isProtected(info: EditorInfo?): Boolean {
         if (info == null) return true
         val type = info.inputType
         if (type and InputType.TYPE_MASK_CLASS != InputType.TYPE_CLASS_TEXT) return true
-        if (info.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING != 0) return true
-        if (type and InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS != 0) return true
+        // Search fields often request no suggestions; our explicitly enabled local
+        // correction remains available for search, never for passwords/URLs.
+        if (type and InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS != 0 &&
+            info.imeOptions and EditorInfo.IME_MASK_ACTION != EditorInfo.IME_ACTION_SEARCH) return true
         return when (type and InputType.TYPE_MASK_VARIATION) {
             InputType.TYPE_TEXT_VARIATION_PASSWORD, InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD,
             InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD, InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS,
@@ -149,8 +156,11 @@ class QuickImeService : InputMethodService(), KeyboardView.Listener {
         }
     }
 
+    private fun requestsPrivacy(info: EditorInfo?): Boolean =
+        info != null && info.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING != 0
+
     private fun canAnalyze(): Boolean =
-        active && visible && !fieldProtected && !Settings.privateMode(this) &&
+        active && visible && !fieldProtected &&
             Settings.correctionMode(this) != "off"
 
     private fun refreshKeyboard() {
@@ -161,6 +171,7 @@ class QuickImeService : InputMethodService(), KeyboardView.Listener {
             setNumericMode(fieldClass == InputType.TYPE_CLASS_NUMBER ||
                 fieldClass == InputType.TYPE_CLASS_PHONE || fieldClass == InputType.TYPE_CLASS_DATETIME)
             setPrivateMode(Settings.privateMode(this@QuickImeService))
+            setEditorPrivate(noLearning)
             setEnterLabel(enterLabel())
             setCorrectionAvailable(false)
         }
@@ -196,6 +207,7 @@ class QuickImeService : InputMethodService(), KeyboardView.Listener {
         state = null
         ownerConnection = null
         ownerEnd = -1
+        selectionTrail.clear()
     }
 
     private fun parseSnapshot(raw: CharSequence, offset: Int, selectionStart: Int, selectionEnd: Int): EditorSnapshot? {
@@ -238,6 +250,12 @@ class QuickImeService : InputMethodService(), KeyboardView.Listener {
         if (text.isEmpty()) return
         val connection = currentInputConnection ?: run { clearOwnership(); return }
         cancelWork()
+        if ((lastSelectionStart < 0 || lastSelectionEnd < 0) && canAnalyze()) {
+            snapshot(connection)?.let {
+                lastSelectionStart = it.start
+                lastSelectionEnd = it.end
+            }
+        }
         val knownSelection = lastSelectionStart >= 0 && lastSelectionEnd >= 0
         val collapsed = knownSelection && lastSelectionStart == lastSelectionEnd
         val insertionStart = if (knownSelection) minOf(lastSelectionStart, lastSelectionEnd) else -1
@@ -252,6 +270,7 @@ class QuickImeService : InputMethodService(), KeyboardView.Listener {
             return
         }
         if (insertionStart >= 0 && insertionStart <= Int.MAX_VALUE - text.length) {
+            selectionTrail.record(lastSelectionStart, lastSelectionEnd, insertionStart + text.length)
             lastSelectionStart = insertionStart + text.length
             lastSelectionEnd = lastSelectionStart
         } else {
@@ -300,6 +319,7 @@ class QuickImeService : InputMethodService(), KeyboardView.Listener {
         }
         val count = Character.charCount(old.codePointBefore(old.length))
         val remaining = old.dropLast(count)
+        selectionTrail.record(lastSelectionStart, lastSelectionEnd, (ownerEnd - count).coerceAtLeast(0))
         lastSelectionStart = (ownerEnd - count).coerceAtLeast(0)
         lastSelectionEnd = lastSelectionStart
         if (remaining.isEmpty()) {
@@ -373,7 +393,7 @@ class QuickImeService : InputMethodService(), KeyboardView.Listener {
                 catch (_: LinkageError) { original }
             val requiresConfirmation = certain == original
             val corrected = if (!requiresConfirmation) certain else {
-                // A weighted dictionary candidate is only an explicit suggestion.
+                // Lower-confidence alternatives still require confirmation.
                 val candidate = try { NativeEngine.suggest(original).firstOrNull() }
                     catch (_: Exception) { null }
                     catch (_: LinkageError) { null }
@@ -386,7 +406,7 @@ class QuickImeService : InputMethodService(), KeyboardView.Listener {
                 if (!valid(offer)) return@post
                 if (offer.requiresConfirmation || Settings.correctionMode(this) == "suggest") {
                     offered = offer
-                    keyboard?.setCorrectionAvailable(false, corrected)
+                    keyboard?.setCorrectionAvailable(false, corrected.trim().takeLast(48))
                 } else {
                     apply(offer)
                 }
@@ -412,6 +432,8 @@ class QuickImeService : InputMethodService(), KeyboardView.Listener {
             clearOwnership()
             return
         }
+        selectionTrail.clear()
+        selectionTrail.record(offer.editor.start, offer.editor.end, next.end)
         text = offer.corrected
         state = next
         ownerEnd = next.end
@@ -454,19 +476,24 @@ class QuickImeService : InputMethodService(), KeyboardView.Listener {
         // Android 14+ provides a range-replacement API. Unlike separate deletion
         // and insertion, this targets the validated absolute range directly.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            return try {
+            try {
                 val succeeded = connection.replaceText(before.start - old.length, before.end, replacement, 1, null)
                 val next = snapshot(connection)
                 if (succeeded && next != null && OwnedText.matchesReplacement(before, next, old, replacement)) {
-                    next
-                } else {
+                    return next
+                }
+                // Some editors don't implement replaceText. Only fall back if
+                // the first attempt provably left the original editor unchanged.
+                if (succeeded || next != before) {
                     if (next != null && next.start == before.start - old.length &&
                         next.end == before.end && next.selected == old) {
                         connection.setSelection(before.end, before.end)
                     }
-                    null
+                    return null
                 }
-            } catch (_: RuntimeException) { null }
+            } catch (_: RuntimeException) {
+                if (snapshot(connection) != before) return null
+            }
         }
         var batch = false
         var commitSucceeded = false
