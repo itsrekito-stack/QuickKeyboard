@@ -91,22 +91,31 @@ def read_screen(name):
     subprocess.run([adb, "pull", remote, name], check=True)
     return list(ET.parse(name).iter("node"))
 
-def tap(node):
-    x1, y1, x2, y2 = map(int, re.findall("[0-9]+", node.get("bounds")))
-    return f"input tap {(x1+x2)//2} {(y1+y2)//2}"
-
 def field(nodes):
     return next(node for node in nodes if node.get("content-desc") == "QuickKeyboard test field")
 
-keys = {node.get("text"): node for node in ET.parse("smoke-ime.xml").iter("node") if node.get("clickable") == "true"}
+# UI Automator's active-window dump excludes the IME. Read the actual IME
+# window bounds and scale the default portrait layout using display density.
+windows = shell("dumpsys", "window", "windows").decode()
+frame = re.search(r"Window #[0-9]+ Window[{][^\n]* InputMethod[}]:.*?mFrame=\[([0-9]+),([0-9]+)\]\[([0-9]+),", windows, re.S)
+left, top, right = map(int, frame.groups())
+density = int(re.findall("[0-9]+", shell("wm", "density").decode())[-1]) / 160
+def key_tap(letter):
+    rows = ("йцукенгшщзхъ", "фывапролджэ")
+    row, letters = next((row, letters) for row, letters in enumerate(rows) if letter in letters)
+    width = right - left - 4 * density
+    x = left + 2 * density + width * (letters.index(letter) + 0.5) / len(letters)
+    y = top + (2 + 36 + 52 * (row + 0.5)) * density
+    return f"input tap {round(x)} {round(y)}"
+
 typo = "кноппка"
-shell("; ".join(tap(keys[letter]) for letter in typo))
+shell("; ".join(key_tap(letter) for letter in typo))
 time.sleep(4)
 corrected = read_screen("smoke-corrected.xml")
 assert field(corrected).get("text") == "кнопка", "Expected common typo to autocorrect after idle"
-undo = next(node for node in corrected if node.get("content-desc") == "Undo last correction")
-assert undo.get("enabled") == "true", "Expected undo to be enabled"
-shell(tap(undo))
+undo_x = left + (right - left) * 5.0 / 6.2
+undo_y = top + 20 * density
+shell(f"input tap {round(undo_x)} {round(undo_y)}")
 assert field(read_screen("smoke-undo.xml")).get("text") == typo, "Undo did not restore the typed word"
 PYTEST
 "$ADB" logcat -d -s AndroidRuntime > smoke-logcat.txt
