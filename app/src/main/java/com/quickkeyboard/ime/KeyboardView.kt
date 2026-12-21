@@ -259,10 +259,10 @@ class KeyboardView(context: Context, private val listener: Listener) : LinearLay
             if (shift == 2) "Caps lock enabled" else "Shift")
         val languageLabel = if (lang == "ru") "RU" else "PL/EN"
         val bottom = listOf(
+            function("", if (page == 0) "?123" else "ABC", 1.15f, Kind.SYMBOL, "Switch letters and symbols"),
             function("", languageLabel, 1.15f, Kind.LANG,
                 "Switch language, current $languageLabel" +
                     if (Settings.languageLongPress(context)) ", hold" else ""),
-            function("", if (page == 0) "?123" else "ABC", 1.15f, Kind.SYMBOL, "Switch letters and symbols"),
             Key(",", weight = .75f),
             function(" ", if (lang == "ru") "Русский" else "Polski / English", 4.85f, Kind.SPACE, "Space"),
             Key(".", weight = .75f),

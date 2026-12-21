@@ -31,3 +31,9 @@ This is an experimental first iteration; see device-testing checklist before rel
 - One shared Polish/English layout, Russian layout retained.
 - Less crowded lower row, centered Latin row, consistent Russian key widths.
 - Expanded protected gaming and colloquial vocabulary; reviewed typo fixes.
+
+## 0.1.4 preview
+- Swap symbol and language keys.
+- Faster correction after word boundaries; 1-second default idle delay.
+- Candidate search for multiple adjacent-key mistakes across common multilingual words.
+- Contextual Russian short-word corrections and real-world typo regressions.

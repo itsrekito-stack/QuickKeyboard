@@ -290,7 +290,7 @@ class QuickImeService : InputMethodService(), KeyboardView.Listener {
         state = null
         ownerConnection = connection
         ownerEnd = lastSelectionStart
-        schedule()
+        schedule(text.last().isWhitespace() || text.last() in ".,!?;:")
     }
 
     override fun onDelete() {
@@ -356,9 +356,10 @@ class QuickImeService : InputMethodService(), KeyboardView.Listener {
         }
     }
 
-    private fun schedule() {
+    private fun schedule(wordBoundary: Boolean = false) {
         if (!canAnalyze() || text.none { it.isLetter() }) return
-        val delay = Settings.delayMs(this).coerceIn(500L, 5000L)
+        val configured = Settings.delayMs(this).coerceIn(500L, 5000L)
+        val delay = if (wordBoundary) minOf(configured, 500L) else configured
         val task = Runnable {
             pending = null
             analyze()
