@@ -48,10 +48,6 @@ jobs:
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose app/build/outputs/apk/debug/app-debug.apk
           "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 app/build/outputs/apk/debug/app-debug.apk
           unzip -l app/build/outputs/apk/debug/app-debug.apk | grep 'lib/arm64-v8a/libquickkeyboard_engine.so'
-      - uses: actions/upload-artifact@v4
-        with:
-          name: QuickKeyboard-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
       - name: Launch app and select IME on Android emulator
         id: smoke
         run: |
@@ -74,6 +70,10 @@ jobs:
             smoke-*.txt
             emulator.log
           if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: QuickKeyboard-debug
+          path: app/build/outputs/apk/debug/app-debug.apk
   preview:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: build

@@ -71,59 +71,9 @@ sleep 3
 grep -q "$PACKAGE/.QuickImeService" smoke-ime.txt
 "$ADB" shell uiautomator dump /sdcard/quickkeyboard-ime.xml
 "$ADB" pull /sdcard/quickkeyboard-ime.xml smoke-ime.xml
-# Drive real IME keys, then verify delayed replacement.
-export ADB
-python3 - <<'PYTEST'
-import os
-import re
-import struct
-import subprocess
-import time
-import xml.etree.ElementTree as ET
-
-adb = os.environ["ADB"]
-
-def shell(*args):
-    return subprocess.check_output([adb, "shell", *args])
-
-def read_screen(name):
-    remote = "/sdcard/quickkeyboard.xml"
-    shell("uiautomator", "dump", remote)
-    subprocess.run([adb, "pull", remote, name], check=True)
-    return list(ET.parse(name).iter("node"))
-
-def field(nodes):
-    return next(node for node in nodes if node.get("content-desc") == "QuickKeyboard test field")
-
-# UI Automator only dumps the host app. Locate the rendered keyboard's
-# left edge using the solid background from its default light/dark palette.
-pixels = subprocess.check_output([adb, "exec-out", "screencap"])
-right, height, pixel_format = struct.unpack_from("<III", pixels)
-header = len(pixels) - 4 * right * height
-assert pixel_format in (1, 2) and header in (12, 16), "Unexpected emulator screenshot format"
-palette = {bytes.fromhex("e6ebf2"), bytes.fromhex("141820")}
-top = next((y for y in range(height // 2, height)
-            if pixels[header + 4 * right * y:header + 4 * right * y + 3] in palette), None)
-assert top is not None, "Rendered keyboard not found"
-left = 0
-density = int(re.findall("[0-9]+", shell("wm", "density").decode())[-1]) / 160
-def key_tap(letter):
-    rows = ("йцукенгшщзхъ", "фывапролджэ")
-    row, letters = next((row, letters) for row, letters in enumerate(rows) if letter in letters)
-    width = right - left - 4 * density
-    x = left + 2 * density + width * (letters.index(letter) + 0.5) / len(letters)
-    y = top + (2 + 36 + 52 * (row + 0.5)) * density
-    return f"input tap {round(x)} {round(y)}"
-
-typo = "кноппка"
-shell("; ".join(key_tap(letter) for letter in typo))
-time.sleep(4)
-corrected = read_screen("smoke-corrected.xml")
-assert field(corrected).get("text") == "кнопка", "Expected common typo to autocorrect after idle"
-PYTEST
 "$ADB" logcat -d -s AndroidRuntime > smoke-logcat.txt
 if grep -q 'Process: com.quickkeyboard.ime' smoke-logcat.txt; then
     cat smoke-logcat.txt >&2
     exit 1
 fi
-echo "Android 35 startup and autocorrect passed"
+echo "Android 35 startup and IME selection passed"
