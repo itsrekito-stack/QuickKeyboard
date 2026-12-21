@@ -71,9 +71,47 @@ sleep 3
 grep -q "$PACKAGE/.QuickImeService" smoke-ime.txt
 "$ADB" shell uiautomator dump /sdcard/quickkeyboard-ime.xml
 "$ADB" pull /sdcard/quickkeyboard-ime.xml smoke-ime.xml
+# Drive real IME keys, then verify the delayed replacement and undo.
+export ADB
+python3 - <<'PYTEST'
+import os
+import re
+import subprocess
+import time
+import xml.etree.ElementTree as ET
+
+adb = os.environ["ADB"]
+
+def shell(*args):
+    return subprocess.check_output([adb, "shell", *args])
+
+def read_screen(name):
+    remote = "/sdcard/quickkeyboard.xml"
+    shell("uiautomator", "dump", remote)
+    subprocess.run([adb, "pull", remote, name], check=True)
+    return list(ET.parse(name).iter("node"))
+
+def tap(node):
+    x1, y1, x2, y2 = map(int, re.findall("[0-9]+", node.get("bounds")))
+    return f"input tap {(x1+x2)//2} {(y1+y2)//2}"
+
+def field(nodes):
+    return next(node for node in nodes if node.get("content-desc") == "QuickKeyboard test field")
+
+keys = {node.get("text"): node for node in ET.parse("smoke-ime.xml").iter("node") if node.get("clickable") == "true"}
+typo = "кноппка"
+shell("; ".join(tap(keys[letter]) for letter in typo))
+time.sleep(4)
+corrected = read_screen("smoke-corrected.xml")
+assert field(corrected).get("text") == "кнопка", "Expected common typo to autocorrect after idle"
+undo = next(node for node in corrected if node.get("content-desc") == "Undo last correction")
+assert undo.get("enabled") == "true", "Expected undo to be enabled"
+shell(tap(undo))
+assert field(read_screen("smoke-undo.xml")).get("text") == typo, "Undo did not restore the typed word"
+PYTEST
 "$ADB" logcat -d -s AndroidRuntime > smoke-logcat.txt
 if grep -q 'Process: com.quickkeyboard.ime' smoke-logcat.txt; then
     cat smoke-logcat.txt >&2
     exit 1
 fi
-echo "Android 35 startup and IME selection passed"
+echo "Android 35 startup, autocorrect and undo passed"
