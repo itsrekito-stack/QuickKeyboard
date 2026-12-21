@@ -96,8 +96,9 @@ def field(nodes):
 
 # UI Automator's active-window dump excludes the IME. Read the actual IME
 # window bounds and scale the default portrait layout using display density.
-windows = shell("dumpsys", "window", "windows").decode()
-frame = re.search(r"Window #[0-9]+ Window[{][^\n]* InputMethod[}]:.*?mFrame=\[([0-9]+),([0-9]+)\]\[([0-9]+),", windows, re.S)
+windows = shell("dumpsys", "input").decode()
+frame = re.search(r"visible=true,[^\n]*type=0x0*7db, frame=\[([0-9]+),([0-9]+)\]\[([0-9]+),", windows)
+assert frame is not None, "Visible IME window bounds missing from input dispatcher"
 left, top, right = map(int, frame.groups())
 density = int(re.findall("[0-9]+", shell("wm", "density").decode())[-1]) / 160
 def key_tap(letter):
