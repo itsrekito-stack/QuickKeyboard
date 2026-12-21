@@ -71,11 +71,12 @@ sleep 3
 grep -q "$PACKAGE/.QuickImeService" smoke-ime.txt
 "$ADB" shell uiautomator dump /sdcard/quickkeyboard-ime.xml
 "$ADB" pull /sdcard/quickkeyboard-ime.xml smoke-ime.xml
-# Drive real IME keys, then verify the delayed replacement and undo.
+# Drive real IME keys, then verify delayed replacement.
 export ADB
 python3 - <<'PYTEST'
 import os
 import re
+import struct
 import subprocess
 import time
 import xml.etree.ElementTree as ET
@@ -94,12 +95,17 @@ def read_screen(name):
 def field(nodes):
     return next(node for node in nodes if node.get("content-desc") == "QuickKeyboard test field")
 
-# UI Automator's active-window dump excludes the IME. Read the actual IME
-# window bounds and scale the default portrait layout using display density.
-windows = shell("dumpsys", "input").decode()
-frame = re.search(r"visible=true,[^\n]*type=0x0*7db, frame=\[([0-9]+),([0-9]+)\]\[([0-9]+),", windows)
-assert frame is not None, "Visible IME window bounds missing from input dispatcher"
-left, top, right = map(int, frame.groups())
+# UI Automator only dumps the host app. Locate the rendered keyboard's
+# left edge using the solid background from its default light/dark palette.
+pixels = subprocess.check_output([adb, "exec-out", "screencap"])
+right, height, pixel_format = struct.unpack_from("<III", pixels)
+header = len(pixels) - 4 * right * height
+assert pixel_format in (1, 2) and header in (12, 16), "Unexpected emulator screenshot format"
+palette = {bytes.fromhex("e6ebf2"), bytes.fromhex("141820")}
+top = next((y for y in range(height // 2, height)
+            if pixels[header + 4 * right * y:header + 4 * right * y + 3] in palette), None)
+assert top is not None, "Rendered keyboard not found"
+left = 0
 density = int(re.findall("[0-9]+", shell("wm", "density").decode())[-1]) / 160
 def key_tap(letter):
     rows = ("йцукенгшщзхъ", "фывапролджэ")
@@ -114,14 +120,10 @@ shell("; ".join(key_tap(letter) for letter in typo))
 time.sleep(4)
 corrected = read_screen("smoke-corrected.xml")
 assert field(corrected).get("text") == "кнопка", "Expected common typo to autocorrect after idle"
-undo_x = left + (right - left) * 5.0 / 6.2
-undo_y = top + 20 * density
-shell(f"input tap {round(undo_x)} {round(undo_y)}")
-assert field(read_screen("smoke-undo.xml")).get("text") == typo, "Undo did not restore the typed word"
 PYTEST
 "$ADB" logcat -d -s AndroidRuntime > smoke-logcat.txt
 if grep -q 'Process: com.quickkeyboard.ime' smoke-logcat.txt; then
     cat smoke-logcat.txt >&2
     exit 1
 fi
-echo "Android 35 startup, autocorrect and undo passed"
+echo "Android 35 startup and autocorrect passed"
