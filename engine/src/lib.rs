@@ -130,7 +130,7 @@ fn dictionary() -> &'static BTreeMap<&'static str, Lexeme> {
         .enumerate()
         {
             for (rank, line) in data.lines().enumerate() {
-                if let Some((word, _)) = line.split_once('	') {
+                if let Some((word, _)) = line.split_once('\t') {
                     // Relative rank rather than raw corpus size works across languages.
                     let weight = match rank {
                         0..=999 => 32,
@@ -320,15 +320,15 @@ fn ranked_candidates(word: &str, previous: &str) -> Vec<(i32, u16, &'static str)
             }
         }
     };
-    for i in 0..len {
+    for (i, &original) in chars.iter().enumerate() {
         let mut variant = chars.clone();
         variant.remove(i);
         lookup(&variant, 100);
         for c in alphabet.chars() {
-            if c != chars[i] {
+            if c != original {
                 variant = chars.clone();
                 variant[i] = c;
-                lookup(&variant, replacement_cost(chars[i], c));
+                lookup(&variant, replacement_cost(original, c));
             }
         }
         if i + 1 < len {
