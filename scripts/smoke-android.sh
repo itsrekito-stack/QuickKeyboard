@@ -7,20 +7,33 @@ EMU="$SDK/emulator/emulator"
 AVDM="$SDK/cmdline-tools/12.0/bin/avdmanager"
 MANAGER="$SDK/cmdline-tools/12.0/bin/sdkmanager"
 PACKAGE=com.quickkeyboard.ime
-"$MANAGER" --sdk_root="$SDK" "platform-tools" "emulator" "system-images;android-35;google_apis;x86_64"
-echo no | "$AVDM" create avd --force --name qk_smoke --package "system-images;android-35;google_apis;x86_64" --device pixel_6
-if [[ -e /dev/kvm ]]; then
-    sudo chmod 666 /dev/kvm
+# Use one explicit home for avdmanager and emulator.
+export ANDROID_USER_HOME="${RUNNER_TEMP:-/tmp}/qk-android"
+export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+mkdir -p "$ANDROID_AVD_HOME"
+# Distinguish runner unavailability from a failure of the application.
+if [[ ! -c /dev/kvm ]]; then
+    echo "Android emulator unavailable: runner has no /dev/kvm." >&2
+    exit 78
 fi
+sudo chmod 666 /dev/kvm
+"$MANAGER" --sdk_root="$SDK" "platform-tools" "emulator" "system-images;android-35;google_apis;x86_64"
+echo no | "$AVDM" create avd --force --name qk_smoke --package "system-images;android-35;google_apis;x86_64" --device pixel_6 --path "$ANDROID_AVD_HOME/qk_smoke.avd"
+"$EMU" -list-avds | grep -Fx qk_smoke || { echo "AVD creation failed"; exit 78; }
 "$EMU" -avd qk_smoke -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 2048 > emulator.log 2>&1 &
 EMU_PID=$!
-trap 'kill "$EMU_PID" 2>/dev/null || true' EXIT
-timeout 240 "$ADB" wait-for-device
+trap 'status=$?; if [[ $status != 0 ]]; then cat emulator.log >&2 || true; "$ADB" logcat -d -s AndroidRuntime > smoke-logcat.txt 2>/dev/null || true; fi; kill "$EMU_PID" 2>/dev/null || true' EXIT
+for i in {1..120}; do
+    if "$ADB" get-state 2>/dev/null | grep -Fxq device; then break; fi
+    kill -0 "$EMU_PID" 2>/dev/null || { echo "Emulator exited before connecting"; exit 78; }
+    sleep 2
+done
+"$ADB" get-state 2>/dev/null | grep -Fxq device || exit 78
 for i in {1..120}; do
     if [[ "$("$ADB" shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]; then break; fi
     sleep 2
 done
-[[ "$("$ADB" shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]
+[[ "$("$ADB" shell getprop sys.boot_completed | tr -d '\r')" == 1 ]] || exit 78
 "$ADB" shell input keyevent 82
 "$ADB" shell settings put global window_animation_scale 0
 "$ADB" shell settings put global transition_animation_scale 0

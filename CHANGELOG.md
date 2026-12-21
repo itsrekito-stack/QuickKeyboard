@@ -5,7 +5,7 @@
 - Simplified settings window startup; guarded preference and input-method status reads.
 - Added basic recovery setup screen and launch/IME smoke test on an Android emulator.
 - Built ARM64 and x86_64 native Rust libraries for testing the same distributed APK.
-- Preview release publication is gated on successful runtime smoke testing.
+- Preview publication requires successful build and code checks; runtime infrastructure unavailability is disclosed in the release notes. Actual application smoke-test failures block publication.
 - Temporary CI signature may require uninstalling an earlier preview.
 
 ## 0.1.0 — test preview

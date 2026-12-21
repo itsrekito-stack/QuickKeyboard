@@ -8,7 +8,7 @@ An original, offline Android keyboard with an independent Rust text engine and K
 
 Download a signed APK from the release (when available) or the CI test artifact. Install it, open QuickKeyboard, enable the input method and select it. Android will show its standard keyboard privacy warning. QuickKeyboard does not request network access, and uses no servers.
 
-CI debug artifacts are signed with a temporary debug key: replacing a differently signed APK requires uninstalling first. Startup is gated on the Android API 35 emulator smoke test; Samsung Android 17 still requires device verification. Stable release signing requires the four GitHub Actions secrets documented below.
+CI debug artifacts are signed with a temporary debug key: replacing a differently signed APK requires uninstalling first. Stable releases require successful Android API 35 emulator smoke testing. Experimental previews may be published with an explicit untested-runtime warning if the CI runner cannot start the emulator; Samsung Android 17 still requires device verification. Stable release signing requires the four GitHub Actions secrets documented below.
 
 ## Testing the preview
 
