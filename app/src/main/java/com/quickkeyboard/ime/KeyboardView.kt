@@ -53,6 +53,7 @@ class KeyboardView(context: Context, private val listener: Listener) : LinearLay
     private var enterLabel = "↵"
     private var canUndo = false
     private var suggestion: String? = null
+    private var correctionStatus: String? = null
     private var extras: List<String> = emptyList()
     private var toolbar: LinearLayout? = null
     private val dpScale get() = resources.displayMetrics.density
@@ -74,12 +75,14 @@ class KeyboardView(context: Context, private val listener: Listener) : LinearLay
         rebuild()
     }
 
-    fun setCorrectionAvailable(canUndo: Boolean, suggestion: String? = null) {
+    fun setCorrectionAvailable(canUndo: Boolean, suggestion: String? = null, status: String? = null) {
         val effectiveUndo = canUndo && !sensitive
         val effectiveSuggestion = if (sensitive) null else suggestion
-        if (this.canUndo == effectiveUndo && this.suggestion == effectiveSuggestion) return
+        if (this.canUndo == effectiveUndo && this.suggestion == effectiveSuggestion &&
+            correctionStatus == status) return
         this.canUndo = effectiveUndo
         this.suggestion = effectiveSuggestion
+        correctionStatus = status
         if (extras.isEmpty()) buildToolbar()
     }
 
@@ -175,14 +178,14 @@ class KeyboardView(context: Context, private val listener: Listener) : LinearLay
     }
 
     private fun barItem(label: String, description: String, enabled: Boolean, weight: Float,
-                        accent: Boolean = false, callback: () -> Unit) {
+                        accent: Boolean = false, informational: Boolean = false, callback: () -> Unit) {
         val bar = toolbar ?: return
         val view = TextView(context).apply {
             text = label
             gravity = Gravity.CENTER
             textSize = if (weight > 1f) 14f else 16f
             setTextColor(if (enabled) (if (accent) palette.accent else palette.text) else palette.muted)
-            alpha = if (enabled) 1f else .45f
+            alpha = if (enabled || informational) 1f else .45f
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             contentDescription = description
@@ -215,11 +218,21 @@ class KeyboardView(context: Context, private val listener: Listener) : LinearLay
             return
         }
         barItem("⚙", "QuickKeyboard settings", true, .8f) { listener.onSettings() }
-        val canCorrect = !sensitive && !privateMode && Settings.correctionMode(context) != "off"
-        barItem("✓", "Correct text", canCorrect, .8f) { listener.onCorrect() }
-        barItem(suggestion ?: if (sensitive || privateMode) "Private" else "QuickKeyboard",
-            suggestion?.let { "Apply suggestion: $it" } ?: "Correction status",
-            canCorrect && suggestion != null, 3f, suggestion != null) {
+        val mode = Settings.correctionMode(context)
+        val status = when {
+            sensitive || privateMode -> "Private"
+            mode == "off" -> "Correction off"
+            !NativeEngine.available -> "Correction unavailable"
+            canUndo -> "Corrected"
+            correctionStatus != null -> correctionStatus
+            mode == "suggest" -> "Suggestions only"
+            else -> "Autocorrect on"
+        }
+        val canCorrect = !sensitive && !privateMode && mode != "off" && NativeEngine.available
+        barItem("✓", "Check spelling now", canCorrect, .8f) { listener.onCorrect() }
+        val candidate = suggestion
+        barItem(candidate ?: status.orEmpty(), candidate?.let { "Apply suggestion: $it" } ?: status.orEmpty(),
+            canCorrect && candidate != null, 3f, candidate != null, informational = candidate == null) {
             listener.onApplySuggestion()
         }
         barItem("↶", "Undo last correction", canUndo && !sensitive, .8f, canUndo) { listener.onUndo() }

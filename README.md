@@ -13,7 +13,7 @@ CI debug artifacts are signed with a temporary debug key: replacing a differentl
 ## Testing the preview
 
 - Russian, English and Polish layouts; by default hold and release the language key to switch. Polish diacritics and extra symbols are available by holding the relevant key.
-- Correction waits 3 seconds by default (0.5–5 configurable). Known high-confidence typos are auto-corrected; fuzzy dictionary candidates need a tap. Use ✓ to analyze immediately and ↶ to undo.
+- Correction waits 3 seconds by default (0.5–5 configurable). Known typos and unambiguous slips such as a repeated key or swapped adjacent letters in common words are auto-corrected. Less certain candidates need a tap. Use ✓ to analyze immediately and ↶ to undo.
 - The toolbar has an explicit local private mode. Password, numeric, unknown/non-text and no-suggestions/no-learning editors disable analysis.
 - Persistent adaptation, learning from prior messages, user-dictionary import/export, clipboard history and automatic updates are **not implemented** yet. No raw text is persisted.
 - Real-device compatibility and response times remain unverified. Unknown/unsupported editor semantics can cause corrections to be skipped.

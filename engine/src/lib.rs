@@ -127,8 +127,41 @@ fn safe_replacement(word: &str) -> Option<&'static str> {
         .find_map(|(typo, fix)| (*typo == word).then_some(*fix))
 }
 
-/// Correct only explicitly reviewed, high-confidence typos. An arbitrary token
-/// which merely looks similar to a common word MUST remain unchanged here.
+// A repeated key or swapped adjacent keys are common typing slips. Only
+// auto-apply when exactly one close dictionary word fits and it is common.
+fn typing_slip_replacement(word: &str) -> Option<&'static str> {
+    let len = word.chars().count();
+    if len < 5 || known(word) {
+        return None;
+    }
+    let script = word_script(word)?;
+    let mut fix = None;
+    for &(candidate, frequency) in WORDS {
+        if word_script(candidate) != Some(script) || len.abs_diff(candidate.chars().count()) > 1 {
+            continue;
+        }
+        let cost = distance(word, candidate);
+        if cost > 100 {
+            continue;
+        }
+        let repeated_key = word
+            .char_indices()
+            .zip(word.chars().skip(1))
+            .any(|((i, c), next)| {
+                c == next
+                    && word.len() == candidate.len() + c.len_utf8()
+                    && candidate.starts_with(&word[..i])
+                    && candidate[i..] == word[i + c.len_utf8()..]
+            });
+        if fix.is_some() || frequency < 18 || !(cost == 60 || repeated_key) {
+            return None;
+        }
+        fix = Some(candidate);
+    }
+    fix
+}
+
+/// Correct reviewed typos and unambiguous common typing slips.
 /// The IME is responsible for delay, input snapshots, undo, sensitive fields,
 /// and verifying that it still owns the text before any replacement.
 pub fn correct(text: &str) -> String {
@@ -143,7 +176,7 @@ pub fn correct(text: &str) -> String {
             let style = casing(word)?;
             let lower = word.to_lowercase();
             // The common all-uppercase case is intentionally not touched.
-            let fixed = safe_replacement(&lower)?;
+            let fixed = safe_replacement(&lower).or_else(|| typing_slip_replacement(&lower))?;
             Some((before, styled(fixed, style), after))
         });
         if let Some((before, fixed, after)) = fix {
@@ -400,8 +433,8 @@ mod tests {
     }
 
     #[test]
-    fn fuzzy_unknowns_are_never_auto_applied() {
-        assert_eq!(correct("кноппка langugae xyzzy"), "кноппка langugae xyzzy");
+    fn common_typing_slips_auto_apply_but_unknowns_survive() {
+        assert_eq!(correct("Кноппка langugae xyzzy"), "Кнопка language xyzzy");
         assert!(suggest("кноппка").contains(&"кнопка".to_owned()));
         assert!(suggest("langugae").contains(&"language".to_owned()));
     }

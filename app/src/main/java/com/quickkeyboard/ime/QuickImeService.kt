@@ -31,8 +31,8 @@ class QuickImeService : InputMethodService(), KeyboardView.Listener {
     private var text = ""
     private var state: EditorSnapshot? = null
     private var ownerConnection: InputConnection? = null
-    // Predict positions from our own commits; verify actual editor state at idle,
-    // not on the hot typing path. Stale/mismatched callbacks cancel ownership.
+    // Keep predicted cursor positions until the editor acknowledges them.
+    private val pendingSelections = ArrayDeque<Int>()
     private var ownerEnd = -1
     private var lastSelectionStart = -1
     private var lastSelectionEnd = -1
@@ -127,12 +127,25 @@ class QuickImeService : InputMethodService(), KeyboardView.Listener {
         candidatesStart: Int, candidatesEnd: Int
     ) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        if (ownerEnd >= 0 && newSelStart == newSelEnd) {
+            val acknowledged = pendingSelections.indexOf(newSelStart)
+            if (acknowledged >= 0) {
+                repeat(acknowledged + 1) { pendingSelections.removeFirst() }
+                return
+            }
+            if (newSelStart == ownerEnd) return
+        }
+        clearOwnership()
         lastSelectionStart = newSelStart
         lastSelectionEnd = newSelEnd
-        if (ownerEnd >= 0 && (newSelStart != ownerEnd || newSelEnd != ownerEnd)) {
-            // Err towards cancellation even if an unusual editor reports a delayed selection update.
-            clearOwnership()
-        }
+    }
+
+    private fun predictSelection(end: Int) {
+        lastSelectionStart = end
+        lastSelectionEnd = end
+        if (pendingSelections.lastOrNull() == end) return
+        if (pendingSelections.size == OwnedText.MAX_OWNED) pendingSelections.removeFirst()
+        pendingSelections.addLast(end)
     }
 
     private fun isProtected(info: EditorInfo?): Boolean {
@@ -196,6 +209,7 @@ class QuickImeService : InputMethodService(), KeyboardView.Listener {
         state = null
         ownerConnection = null
         ownerEnd = -1
+        pendingSelections.clear()
     }
 
     private fun parseSnapshot(raw: CharSequence, offset: Int, selectionStart: Int, selectionEnd: Int): EditorSnapshot? {
@@ -252,8 +266,7 @@ class QuickImeService : InputMethodService(), KeyboardView.Listener {
             return
         }
         if (insertionStart >= 0 && insertionStart <= Int.MAX_VALUE - text.length) {
-            lastSelectionStart = insertionStart + text.length
-            lastSelectionEnd = lastSelectionStart
+            predictSelection(insertionStart + text.length)
         } else {
             lastSelectionStart = -1
             lastSelectionEnd = -1
@@ -300,8 +313,7 @@ class QuickImeService : InputMethodService(), KeyboardView.Listener {
         }
         val count = Character.charCount(old.codePointBefore(old.length))
         val remaining = old.dropLast(count)
-        lastSelectionStart = (ownerEnd - count).coerceAtLeast(0)
-        lastSelectionEnd = lastSelectionStart
+        predictSelection((ownerEnd - count).coerceAtLeast(0))
         if (remaining.isEmpty()) {
             clearOwnership()
             return
@@ -350,12 +362,15 @@ class QuickImeService : InputMethodService(), KeyboardView.Listener {
     override fun onCorrect() {
         if (!canAnalyze()) return
         cancelWork()
-        analyze()
+        analyze(manual = true)
     }
 
-    private fun analyze() {
+    private fun analyze(manual: Boolean = false) {
         if (!canAnalyze() || !NativeEngine.available) return
-        val connection = ownerConnection ?: return
+        val connection = ownerConnection ?: run {
+            if (manual) keyboard?.setCorrectionAvailable(false, status = "Type a word first")
+            return
+        }
         val before = snapshot(connection)
         if (before == null || before.start != ownerEnd || !OwnedText.matchesOwned(before, text)) {
             clearOwnership()
@@ -380,7 +395,14 @@ class QuickImeService : InputMethodService(), KeyboardView.Listener {
                 candidate?.let { OwnedText.withLastWordCandidate(original, it) } ?: original
             }
             if (corrected == original || corrected.isEmpty() ||
-                corrected.length > OwnedText.MAX_OWNED + 32) return@execute
+                corrected.length > OwnedText.MAX_OWNED + 32) {
+                if (manual) handler.post {
+                    if (revision.get() == generation && snapshot(connection) == before) {
+                        keyboard?.setCorrectionAvailable(false, status = "No correction found")
+                    }
+                }
+                return@execute
+            }
             val offer = Offer(generation, connection, before, original, corrected, requiresConfirmation)
             handler.post {
                 if (!valid(offer)) return@post
@@ -415,8 +437,7 @@ class QuickImeService : InputMethodService(), KeyboardView.Listener {
         text = offer.corrected
         state = next
         ownerEnd = next.end
-        lastSelectionStart = next.start
-        lastSelectionEnd = next.end
+        predictSelection(next.end)
         undo = Undo(offer.connection, next, offer.corrected, offer.original)
         keyboard?.setCorrectionAvailable(true)
     }
