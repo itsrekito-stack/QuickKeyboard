@@ -152,6 +152,22 @@ fn dictionary() -> &'static BTreeMap<&'static str, Lexeme> {
                 entry[2] = weight;
             }
         }
+        for &word in PROTECTED {
+            match word_script(word) {
+                Some(Script::Cyrillic) => {
+                    let entry = words.entry(word).or_default();
+                    entry[0] = entry[0].max(30);
+                }
+                Some(Script::Latin) => {
+                    let entry = words.entry(word).or_default();
+                    if entry[1] == 0 && entry[2] == 0 {
+                        entry[1] = 30;
+                        entry[2] = 30;
+                    }
+                }
+                None => {}
+            }
+        }
         words
     })
 }
