@@ -2,13 +2,13 @@
 
 An original, offline Android keyboard with an independent Rust text engine and Kotlin IME.
 
-**0.1.0 is a test preview.** It is intended for real-device feedback, not production typing of important text. Android 8.0+ (ARM64); Android 17 physical-device validation is pending.
+**0.1.1 is a test preview.** It is intended for real-device feedback, not production typing of important text. Android 8.0+ (ARM64, x86_64); Android 17 physical-device validation is pending.
 
 ## Install
 
 Download a signed APK from the release (when available) or the CI test artifact. Install it, open QuickKeyboard, enable the input method and select it. Android will show its standard keyboard privacy warning. QuickKeyboard does not request network access, and uses no servers.
 
-CI debug artifacts are signed with a temporary debug key: replacing a differently signed APK requires uninstalling first. Stable release signing requires the four GitHub Actions secrets documented below.
+CI debug artifacts are signed with a temporary debug key: replacing a differently signed APK requires uninstalling first. Startup is gated on the Android API 35 emulator smoke test; Samsung Android 17 still requires device verification. Stable release signing requires the four GitHub Actions secrets documented below.
 
 ## Testing the preview
 

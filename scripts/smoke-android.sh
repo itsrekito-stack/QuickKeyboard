@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+set -euo pipefail
+APK="${1:?APK required}"
+SDK="${ANDROID_HOME:?}"
+ADB="$SDK/platform-tools/adb"
+EMU="$SDK/emulator/emulator"
+AVDM="$SDK/cmdline-tools/12.0/bin/avdmanager"
+MANAGER="$SDK/cmdline-tools/12.0/bin/sdkmanager"
+PACKAGE=com.quickkeyboard.ime
+"$MANAGER" --sdk_root="$SDK" "platform-tools" "emulator" "system-images;android-35;google_apis;x86_64"
+echo no | "$AVDM" create avd --force --name qk_smoke --package "system-images;android-35;google_apis;x86_64" --device pixel_6
+if [[ -e /dev/kvm ]]; then
+    sudo chmod 666 /dev/kvm
+fi
+"$EMU" -avd qk_smoke -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 2048 > emulator.log 2>&1 &
+EMU_PID=$!
+trap 'kill "$EMU_PID" 2>/dev/null || true' EXIT
+timeout 240 "$ADB" wait-for-device
+for i in {1..120}; do
+    if [[ "$("$ADB" shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]; then break; fi
+    sleep 2
+done
+[[ "$("$ADB" shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]
+"$ADB" shell input keyevent 82
+"$ADB" shell settings put global window_animation_scale 0
+"$ADB" shell settings put global transition_animation_scale 0
+"$ADB" shell settings put global animator_duration_scale 0
+"$ADB" install -r "$APK"
+"$ADB" logcat -c
+"$ADB" shell am start -W -n "$PACKAGE/.SettingsActivity"
+sleep 3
+"$ADB" shell pidof "$PACKAGE"
+"$ADB" shell uiautomator dump /sdcard/quickkeyboard.xml
+"$ADB" pull /sdcard/quickkeyboard.xml smoke-screen.xml
+grep -q 'QuickKeyboard test field' smoke-screen.xml
+if grep -q 'Basic setup mode' smoke-screen.xml; then
+    echo "Fallback settings screen detected; normal startup failed." >&2
+    exit 1
+fi
+"$ADB" shell ime enable "$PACKAGE/.QuickImeService"
+"$ADB" shell ime set "$PACKAGE/.QuickImeService"
+# Find the actual test field coordinates, not fixed pixels.
+read -r X Y < <(python3 - <<'PY'
+import re, xml.etree.ElementTree as ET
+for n in ET.parse("smoke-screen.xml").iter("node"):
+    if n.get("content-desc") == "QuickKeyboard test field":
+        x1,y1,x2,y2 = map(int,re.findall(r'\d+',n.get("bounds","")))
+        print((x1+x2)//2,(y1+y2)//2)
+        break
+else:
+    raise SystemExit("test field missing")
+PY
+)
+"$ADB" shell input tap "$X" "$Y"
+sleep 3
+"$ADB" shell pidof "$PACKAGE"
+"$ADB" shell dumpsys input_method > smoke-ime.txt
+grep -q "$PACKAGE/.QuickImeService" smoke-ime.txt
+"$ADB" shell uiautomator dump /sdcard/quickkeyboard-ime.xml
+"$ADB" pull /sdcard/quickkeyboard-ime.xml smoke-ime.xml
+"$ADB" logcat -d -s AndroidRuntime > smoke-logcat.txt
+if grep -q 'Process: com.quickkeyboard.ime' smoke-logcat.txt; then
+    cat smoke-logcat.txt >&2
+    exit 1
+fi
+echo "Android 35 startup and IME selection passed"

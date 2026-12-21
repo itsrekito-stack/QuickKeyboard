@@ -11,7 +11,6 @@ import android.os.Build
 import android.view.Gravity
 import android.view.View
 import android.view.WindowInsets
-import android.view.WindowInsetsController
 import android.view.inputmethod.InputMethodManager
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
@@ -22,6 +21,8 @@ import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.Switch
+import android.widget.Toast
+import android.util.Log
 import android.widget.TextView
 
 class SettingsActivity : Activity() {
@@ -35,11 +36,20 @@ class SettingsActivity : Activity() {
     private fun dp(value: Int): Int = (resources.displayMetrics.density * value + .5f).toInt()
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        try {
+            buildScreen()
+        } catch (e: RuntimeException) {
+            // Recover to a basic setup screen. Never log editor text.
+            Log.e("QuickKeyboard", "Settings startup failed: " + e.javaClass.simpleName)
+            buildRecoveryScreen(e.javaClass.simpleName)
+        }
+    }
+
+    private fun buildScreen() {
         val theme = Settings.theme(this)
         val dark = theme == "dark" || (theme == "system" &&
             resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES)
-        setTheme(if (dark) android.R.style.Theme_Material_NoActionBar else android.R.style.Theme_Material_Light_NoActionBar)
-        super.onCreate(savedInstanceState)
         if (dark) {
             bg = 0xff141820.toInt()
             fg = 0xfff1f5fb.toInt()
@@ -47,17 +57,9 @@ class SettingsActivity : Activity() {
             surface = 0xff222a35.toInt()
             accent = 0xff9ec9ff.toInt()
         }
-        window.statusBarColor = bg
-        window.navigationBarColor = bg
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            window.setDecorFitsSystemWindows(false)
-            val mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
-                WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
-            window.insetsController?.setSystemBarsAppearance(if (dark) 0 else mask, mask)
-        } else if (!dark) {
-            window.decorView.systemUiVisibility =
-                View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
-        }
+        // Use the platform window configuration rather than modifying Samsung's
+        // status/navigation bar controller at Activity startup.
+        window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         val scroll = ScrollView(this).apply {
             isFillViewport = true
             setBackgroundColor(bg)
@@ -81,15 +83,15 @@ class SettingsActivity : Activity() {
         }
 
         root.addView(label("QuickKeyboard", 28, fg, true))
-        root.addView(label("Local keyboard  •  v0.1.0", 14, muted))
+        root.addView(label("Local keyboard  •  v0.1.1", 14, muted))
         heading("Keyboard setup")
         status = label("", 14, muted)
         root.addView(status)
         action("Enable QuickKeyboard") {
-            startActivity(Intent(android.provider.Settings.ACTION_INPUT_METHOD_SETTINGS))
+            openInputSettings()
         }
         action("Choose input method") {
-            (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showInputMethodPicker()
+            chooseInputMethod()
         }
 
         heading("Test your typing")
@@ -105,6 +107,7 @@ class SettingsActivity : Activity() {
             // Testing here must not create persistent drafts or restore field content.
             isSaveEnabled = false
             isFocusable = true
+            contentDescription = "QuickKeyboard test field"
         }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
         heading("Correction")
@@ -141,16 +144,60 @@ class SettingsActivity : Activity() {
     override fun onResume() {
         super.onResume()
         if (!::status.isInitialized) return
-        val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
-        val enabled = imm.enabledInputMethodList.any { it.packageName == packageName }
-        val selected = android.provider.Settings.Secure.getString(contentResolver,
-            android.provider.Settings.Secure.DEFAULT_INPUT_METHOD)?.startsWith("$packageName/") == true
+        val enabled = runCatching {
+            getSystemService(InputMethodManager::class.java)?.enabledInputMethodList
+                ?.any { it.packageName == packageName } ?: false
+        }.getOrDefault(false)
+        val selected = runCatching {
+            android.provider.Settings.Secure.getString(contentResolver,
+                android.provider.Settings.Secure.DEFAULT_INPUT_METHOD)?.startsWith("$packageName/") == true
+        }.getOrDefault(false)
         status.text = when {
             selected -> "QuickKeyboard is selected."
             enabled -> "Enabled — choose QuickKeyboard as your input method."
             else -> "Not enabled yet. Open Android input settings to begin."
         }
         status.setTextColor(if (selected) accent else muted)
+    }
+
+    private fun openInputSettings() {
+        try {
+            startActivity(Intent(android.provider.Settings.ACTION_INPUT_METHOD_SETTINGS))
+        } catch (_: RuntimeException) {
+            Toast.makeText(this, "Open Settings → General management → Keyboard list and default.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun chooseInputMethod() {
+        try {
+            getSystemService(InputMethodManager::class.java)?.showInputMethodPicker()
+        } catch (_: RuntimeException) {
+            Toast.makeText(this, "Choose QuickKeyboard in Android keyboard settings.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun buildRecoveryScreen(reason: String) {
+        root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(48), dp(24), dp(24))
+            setBackgroundColor(bg)
+        }
+        setContentView(root)
+        root.addView(label("QuickKeyboard", 26, fg, true))
+        root.addView(label("Basic setup mode (" + reason + ")", 15, muted))
+        status = label("", 14, muted)
+        root.addView(status)
+        action("Enable QuickKeyboard") { openInputSettings() }
+        action("Choose input method") { chooseInputMethod() }
+        root.addView(EditText(this).apply {
+            hint = "Type here to test QuickKeyboard"
+            contentDescription = "QuickKeyboard test field"
+            isSaveEnabled = false
+        })
+        action("Reset preferences and retry") {
+            Settings.prefs(this).edit().clear().apply()
+            recreate()
+        }
     }
 
     private fun label(text: String, sp: Int, color: Int, bold: Boolean = false): TextView =
@@ -211,7 +258,7 @@ class SettingsActivity : Activity() {
             onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
                 override fun onNothingSelected(parent: AdapterView<*>?) {}
                 override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                    val next = values[position]
+                    val next = values.getOrNull(position) ?: return
                     val prefs = Settings.prefs(this@SettingsActivity)
                     if (prefs.getString(key, value) == next) return
                     prefs.edit().putString(key, next).apply()
@@ -222,18 +269,18 @@ class SettingsActivity : Activity() {
         root.addView(row)
     }
 
-    private fun range(text: String, key: String, min: Int, max: Int, step: Int, value: Int, format: (Int) -> String) {
+    private fun range(text: String, key: String, lower: Int, upper: Int, step: Int, value: Int, format: (Int) -> String) {
         val caption = label("$text  ·  ${format(value)}", 15, fg)
         root.addView(caption)
         root.addView(SeekBar(this).apply {
             contentDescription = text
-            this.max = (max-min)/step
-            progress = ((value-min)/step).coerceIn(0, this.max)
+            this.max = (upper - lower) / step
+            progress = ((value - lower) / step).coerceIn(0, this.max)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onStartTrackingTouch(seekBar: SeekBar?) {}
                 override fun onStopTrackingTouch(seekBar: SeekBar?) {}
                 override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                    val v = min+progress*step
+                    val v = lower + progress * step
                     caption.text = "$text  ·  ${format(v)}"
                     if (fromUser) Settings.prefs(this@SettingsActivity).edit().putInt(key, v).apply()
                 }
