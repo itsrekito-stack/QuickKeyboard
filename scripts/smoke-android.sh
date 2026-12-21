@@ -103,12 +103,12 @@ if not all(c in keys for c in word):
     assert width == screen_width and 0 < ime_height < screen_height
     dp = lambda n: int(n * scale + 0.5)
     top = screen_height - ime_height
-    # Match the 2dp inset, 36dp toolbar, 52dp letter rows and weighted shift/delete.
+    # Match the 2dp inset, 36dp toolbar, 52dp letter rows and equal-width Russian shift/delete.
     inset = dp(2)
-    rows = ["йцукенгшщзхъ", "фывапролджэ", "ячсмитьбю"]
+    rows = ["йцукенгшщзх", "фывапролджэ", "ячсмитьбю"]
     for row, letters in enumerate(rows):
-        offset = 1.35 if row == 2 else 0
-        total = len(letters) + (2.7 if row == 2 else 0)
+        offset = 1.0 if row == 2 else 0
+        total = len(letters) + (2.0 if row == 2 else 0)
         for column, letter in enumerate(letters):
             x = round(inset + (width - 2*inset) * (offset + column + 0.5) / total)
             y = top + inset + dp(36) + row * dp(52) + dp(52)//2

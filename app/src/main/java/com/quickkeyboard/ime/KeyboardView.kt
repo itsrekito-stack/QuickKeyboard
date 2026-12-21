@@ -124,7 +124,7 @@ class KeyboardView(context: Context, private val listener: Listener) : LinearLay
     }
 
     fun setLanguage(language: String) {
-        if (language !in listOf("ru", "en", "pl") || language == lang) return
+        if (language !in listOf("ru", "pl") || language == lang) return
         lang = language
         shift = 0
         extras = emptyList()
@@ -223,7 +223,7 @@ class KeyboardView(context: Context, private val listener: Listener) : LinearLay
         barItem("⚙", "QuickKeyboard settings", true, .8f) { listener.onSettings() }
         val canCorrect = !sensitive && Settings.correctionMode(context) != "off"
         barItem("✓", "Correct text", canCorrect, .8f) { listener.onCorrect() }
-        barItem(suggestion ?: if (sensitive) "Protected" else if (canCorrect) "Autocorrect on" else "Autocorrect off",
+        barItem(suggestion ?: if (sensitive) "Protected" else if (canCorrect) "RU · PL · EN" else "Autocorrect off",
             suggestion?.let { "Apply suggestion: $it" } ?: "Correction status",
             canCorrect && suggestion != null, 3f, suggestion != null) {
             listener.onApplySuggestion()
@@ -248,30 +248,30 @@ class KeyboardView(context: Context, private val listener: Listener) : LinearLay
         Key(value, label, weight, kind, desc)
 
     private fun rows(): List<List<Key>> {
-        val delete = function("", "⌫", 1.35f, Kind.DELETE, "Backspace")
+        val delete = function("", "⌫", if (lang == "ru" && page == 0) 1f else 1.5f, Kind.DELETE, "Backspace")
         if (numericMode) return listOf(
             letters("123") + delete.copy(weight = 1f),
             letters("456."),
             letters("789-"),
             letters("+0#") + function("", enterLabel, 1f, Kind.ENTER, "Enter")
         )
-        val shiftKey = function("", if (shift == 2) "⇪" else "⇧", 1.35f, Kind.SHIFT,
+        val shiftKey = function("", if (shift == 2) "⇪" else "⇧", if (lang == "ru") 1f else 1.5f, Kind.SHIFT,
             if (shift == 2) "Caps lock enabled" else "Shift")
+        val languageLabel = if (lang == "ru") "RU" else "PL/EN"
         val bottom = listOf(
-            function("", if (page == 0) "?123" else "ABC", 1.35f, Kind.SYMBOL, "Switch letters and symbols"),
-            function("", lang.uppercase(Locale.ROOT), 1.08f, Kind.LANG,
-                "Switch language, current ${lang.uppercase(Locale.ROOT)}" +
+            function("", languageLabel, 1.15f, Kind.LANG,
+                "Switch language, current $languageLabel" +
                     if (Settings.languageLongPress(context)) ", hold" else ""),
-            Key(",", weight = .85f),
-            function(" ", " ", 4.2f, Kind.SPACE, "Space"),
-            Key(".", weight = .85f),
-            function("", "☺", .9f, Kind.EMOJI, "Emoji"),
+            function("", if (page == 0) "?123" else "ABC", 1.15f, Kind.SYMBOL, "Switch letters and symbols"),
+            Key(",", weight = .75f),
+            function(" ", if (lang == "ru") "Русский" else "Polski / English", 4.85f, Kind.SPACE, "Space"),
+            Key(".", weight = .75f),
             function("", enterLabel, 1.35f, Kind.ENTER, "Enter")
         )
         return when (page) {
             1 -> listOf(
                 letters("1234567890"),
-                letters("@#$%&-+()"),
+                letters("@#$%&-+()") + function("", "☺", 1f, Kind.EMOJI, "Emoji"),
                 listOf(function("", "=\\<", 1.25f, Kind.PAGE, "More symbols")) + letters("*\"':;!?/") + delete,
                 bottom
             )
@@ -289,7 +289,7 @@ class KeyboardView(context: Context, private val listener: Listener) : LinearLay
             )
             else -> {
                 val (first, second, third) = if (lang == "ru")
-                    Triple("йцукенгшщзхъ", "фывапролджэ", "ячсмитьбю")
+                    Triple("йцукенгшщзх", "фывапролджэ", "ячсмитьбю")
                 else Triple("qwertyuiop", "asdfghjkl", "zxcvbnm")
                 listOf(letters(first), letters(second), listOf(shiftKey) + letters(third) + delete, bottom)
             }
@@ -297,7 +297,7 @@ class KeyboardView(context: Context, private val listener: Listener) : LinearLay
     }
 
     private fun switchLanguage() {
-        val langs = listOf("ru", "en", "pl")
+        val langs = listOf("ru", "pl")
         setLanguage(langs[(langs.indexOf(lang) + 1) % langs.size])
         listener.onLanguageChanged(lang)
     }
@@ -357,6 +357,7 @@ class KeyboardView(context: Context, private val listener: Listener) : LinearLay
 
     private inner class KeyRow(private val keys: List<Key>) : ViewGroup(context) {
         private val weights = keys.map { it.weight }.toFloatArray()
+        private val centeredLatin = page == 0 && !numericMode && lang != "ru" && keys.size == 9 && keys.all { it.kind == Kind.TEXT }
         private var edges = IntArray(keys.size + 1)
         private val presses = mutableMapOf<Int, Press>()
         private val handler = Handler(Looper.getMainLooper())
@@ -366,7 +367,7 @@ class KeyboardView(context: Context, private val listener: Listener) : LinearLay
             keys.forEach { key ->
                 val keyView = TextView(context).apply {
                     text = key.label
-                    textSize = if (key.label.length > 2) 12f else if (key.kind == Kind.TEXT) 21f else 17f
+                    textSize = if (key.kind == Kind.SPACE) 12f else if (key.label.length > 2) 12f else if (key.kind == Kind.TEXT) 22f else 17f
                     // UTF-16 surrogate pair (emoji) has length 2; retain its full display size.
                     gravity = Gravity.CENTER
                     includeFontPadding = false
@@ -402,7 +403,10 @@ class KeyboardView(context: Context, private val listener: Listener) : LinearLay
             val h = MeasureSpec.getSize(heightMeasureSpec)
             setMeasuredDimension(w, h)
             val gap = dp(Settings.keyGap(context))
-            edges = TouchGeometry.edges(w, weights)
+            edges = if (centeredLatin) {
+                val inset = (w / 20f).roundToInt()
+                TouchGeometry.edges(w - 2 * inset, weights).map { it + inset }.toIntArray()
+            } else TouchGeometry.edges(w, weights)
             keys.forEachIndexed { index, _ ->
                 getChildAt(index).measure(
                     MeasureSpec.makeMeasureSpec((edges[index+1] - edges[index] - 2*gap).coerceAtLeast(1), MeasureSpec.EXACTLY),

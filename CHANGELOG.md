@@ -25,3 +25,9 @@
 - Automated native/Android build, tests and conditional release signing.
 
 This is an experimental first iteration; see device-testing checklist before relying on correction in daily use.
+
+## 0.1.3 preview
+- Large frequency-ranked RU, PL, EN dictionaries with independent language scores.
+- One shared Polish/English layout, Russian layout retained.
+- Less crowded lower row, centered Latin row, consistent Russian key widths.
+- Expanded protected gaming and colloquial vocabulary; reviewed typo fixes.

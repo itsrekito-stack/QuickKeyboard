@@ -121,8 +121,8 @@ class SettingsActivity : Activity() {
         toggle("Hold language key to switch", Settings.KEY_LANG_HOLD, Settings.languageLongPress(this))
         root.addView(label("Language switching is isolated from Space. Swipe switching is always off.", 13, muted))
         toggle("Key vibration (system haptics)", Settings.KEY_HAPTICS, Settings.haptics(this))
-        choice("Initial layout", arrayOf("Russian", "English", "Polish"),
-            arrayOf("ru", "en", "pl"), Settings.KEY_LANGUAGE, Settings.language(this))
+        choice("Initial layout", arrayOf("Russian", "Polish + English"),
+            arrayOf("ru", "pl"), Settings.KEY_LANGUAGE, Settings.language(this))
         root.addView(label("Hold Polish letters for accents, such as ą, ł and ź. Hold Е for Ё.", 13, muted))
 
         heading("Appearance")
