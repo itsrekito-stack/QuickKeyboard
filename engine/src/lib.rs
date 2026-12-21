@@ -197,7 +197,32 @@ fn likely_language(previous: &str) -> Option<usize> {
     }
 }
 
-/// Correct reviewed typos and high-confidence, single-edit dictionary matches.
+// Correct genuine words only in a narrow, unambiguous syntactic context.
+fn context_replacement(word: &str, next: &str, following: &str) -> Option<&'static str> {
+    const INFINITIVES: &[&str] = &[
+        "поменять", "переставить", "заменить", "сделать", "исправить",
+        "добавить", "убрать", "скачать", "проверить", "настроить", "поставить",
+        "перенести", "увеличить", "уменьшить", "переделать", "купить",
+    ];
+    if word == "над"
+        && (INFINITIVES.contains(&next)
+            || (["местами", "сначала", "тоже", "ещё", "еще"].contains(&next)
+                && INFINITIVES.contains(&following)))
+    {
+        Some("надо")
+    } else {
+        None
+    }
+}
+
+fn next_word(segment: Option<&str>) -> String {
+    segment
+        .and_then(|s| token_parts(s.trim_end_matches(char::is_whitespace)))
+        .map(|(_, w, _)| w.to_lowercase())
+        .unwrap_or_default()
+}
+
+/// Correct reviewed typos and high-confidence dictionary matches.
 /// Ambiguous matches remain suggestions; low-confidence unknown words are preserved.
 /// The IME is responsible for delay, input snapshots, undo, sensitive fields,
 /// and verifying that it still owns the text before any replacement.
@@ -207,14 +232,24 @@ pub fn correct(text: &str) -> String {
     }
     let mut result = String::with_capacity(text.len());
     let mut previous = String::new();
-    for with_space in text.split_inclusive(char::is_whitespace) {
+    let segments: Vec<_> = text.split_inclusive(char::is_whitespace).collect();
+    for (index, &with_space) in segments.iter().enumerate() {
         let segment = with_space.trim_end_matches(char::is_whitespace);
         let suffix = &with_space[segment.len()..];
         let fix = token_parts(segment).and_then(|(before, word, after)| {
             let style = casing(word)?;
             let lower = word.to_lowercase();
             // The common all-uppercase case is intentionally not touched.
-            let fixed = safe_replacement(&lower).or_else(|| confident_replacement(&lower, &previous))?;
+            let fixed = safe_replacement(&lower)
+                .or_else(|| {
+                    if lower != "над" || !after.is_empty() {
+                        return None;
+                    }
+                    let next = next_word(segments.get(index + 1).copied());
+                    let following = next_word(segments.get(index + 2).copied());
+                    context_replacement(&lower, &next, &following)
+                })
+                .or_else(|| confident_replacement(&lower, &previous))?;
             Some((before, styled(fixed, style), after))
         });
         if let Some((before, fixed, after)) = fix {
@@ -314,8 +349,49 @@ fn distance(a: &str, b: &str) -> u16 {
     previous[b.len()]
 }
 
-// Enumerate one-edit neighbors and look them up instead of scanning 140k
-// entries per keystroke. Also handle two edits against the tiny starter list.
+// Frequent word buckets make the multi-edit fallback independent of the full
+// dictionary size. Construct once, then restrict each search by script/length.
+type FrequentWord = (&'static str, Vec<char>);
+type FrequentBuckets = Vec<Vec<FrequentWord>>;
+fn frequent_buckets() -> &'static FrequentBuckets {
+    static BUCKETS: OnceLock<FrequentBuckets> = OnceLock::new();
+    BUCKETS.get_or_init(|| {
+        let mut buckets = vec![Vec::new(); 2 * (MAX_WORD_CHARS + 1)];
+        for (&word, weights) in dictionary() {
+            if weights.iter().copied().max().unwrap_or(0) < 20 {
+                continue;
+            }
+            let chars: Vec<char> = word.chars().collect();
+            if chars.len() > MAX_WORD_CHARS {
+                continue;
+            }
+            let offset = match word_script(word) {
+                Some(Script::Cyrillic) => 0,
+                Some(Script::Latin) => MAX_WORD_CHARS + 1,
+                None => continue,
+            };
+            buckets[offset + chars.len()].push((word, chars));
+        }
+        buckets
+    })
+}
+
+// At most two edits cannot replace or remove more than two characters.
+// Check multiset overlap before running the more expensive weighted distance.
+fn possible_two_edits(a: &[char], b: &[char]) -> bool {
+    let mut used = [false; MAX_WORD_CHARS];
+    let mut common = 0;
+    for c in a {
+        if let Some(i) = b.iter().enumerate().position(|(i, v)| !used[i] && c == v) {
+            used[i] = true;
+            common += 1;
+        }
+    }
+    a.len().max(b.len()) - common <= 2
+}
+
+// Enumerate single-edit neighbors directly in the full dictionary; use
+// frequency/length buckets for multi-edit candidates when single edits are weak.
 fn ranked_candidates(word: &str, previous: &str) -> Vec<(i32, u16, &'static str)> {
     let Some(token_script) = word_script(word) else {
         return vec![];
@@ -360,15 +436,26 @@ fn ranked_candidates(word: &str, previous: &str) -> Vec<(i32, u16, &'static str)
             lookup(&variant, 100);
         }
     }
-    // A small bounded fallback for multi-neighbor errors.
-    for &(candidate, _) in WORDS {
-        if word_script(candidate) == Some(token_script)
-            && len.abs_diff(candidate.chars().count()) <= 1
-            && candidate != word
-        {
-            let cost = distance(word, candidate);
-            if cost <= 160 {
-                matches.entry(candidate).or_insert(cost);
+    // Keep multi-edit searches bounded to common words with similar length
+    // and character overlap. Skip them when a convincing direct neighbor exists.
+    if (5..=MAX_WORD_CHARS).contains(&len)
+        && !matches.iter().any(|(candidate, cost)| {
+            *cost <= 60 && dictionary().get(candidate)
+                .is_some_and(|weights| weights.iter().any(|&w| w >= 26))
+        })
+    {
+        let offset = if token_script == Script::Cyrillic { 0 } else { MAX_WORD_CHARS + 1 };
+        for size in len.saturating_sub(2)..=(len + 2).min(MAX_WORD_CHARS) {
+            for (candidate, candidate_chars) in &frequent_buckets()[offset + size] {
+                if *candidate == word || matches.contains_key(candidate)
+                    || !possible_two_edits(&chars, candidate_chars)
+                {
+                    continue;
+                }
+                let cost = distance(word, candidate);
+                if cost <= 180 {
+                    matches.insert(candidate, cost);
+                }
             }
         }
     }
@@ -376,7 +463,7 @@ fn ranked_candidates(word: &str, previous: &str) -> Vec<(i32, u16, &'static str)
     let mut ranked: Vec<_> = matches
         .into_iter()
         .filter_map(|(candidate, cost)| {
-            if cost > if len < 5 { 100 } else { 160 } {
+            if cost > if len < 5 { 100 } else { 180 } {
                 return None;
             }
             let weights = dictionary().get(candidate)?;
@@ -394,7 +481,7 @@ fn ranked_candidates(word: &str, previous: &str) -> Vec<(i32, u16, &'static str)
 
 fn confident_replacement(word: &str, previous: &str) -> Option<&'static str> {
     let len = word.chars().count();
-    if len < 4 || known(word) {
+    if len < 3 || known(word) {
         return None;
     }
     // Do not autocorrect an unfinished valid prefix.
@@ -403,10 +490,17 @@ fn confident_replacement(word: &str, previous: &str) -> Option<&'static str> {
     }
     let ranked = ranked_candidates(word, previous);
     let &(score, cost, candidate) = ranked.first()?;
-    if ranked.get(1).is_some_and(|next| next.0 < score + 18) {
+    let frequency = dictionary().get(candidate)?.iter().copied().max()?;
+    let margin = if len == 3 || cost > 100 { 16 } else { 12 };
+    if ranked.get(1).is_some_and(|next| next.0 < score + margin) {
         return None;
     }
-    if cost <= 60 || (cost == 100 && len >= 5 && len != candidate.chars().count()) {
+    // A short word is more ambiguous. For longer unknown words, two nearby
+    // substitutions/transpositions can be safe when a common candidate wins.
+    if (cost <= 60 && (len >= 4 || frequency >= 26))
+        || (cost == 100 && len >= 5 && (frequency >= 26 || len != candidate.chars().count()))
+        || (cost <= 120 && len >= 6 && frequency >= 26)
+    {
         Some(candidate)
     } else {
         None
@@ -584,6 +678,27 @@ mod tests {
         assert_eq!(correct("I am farming dzęikuję"), "I am farming dziękuję");
         assert_eq!(correct("бля чел фармить билд"), "бля чел фармить билд");
         assert_eq!(correct("приве клавиатур не знаю test"), "приве клавиатур не знаю test");
+    }
+
+    #[test]
+    fn actual_typing_feedback_and_context() {
+        assert_eq!(
+            correct("симаолв и язык над местами поменять. как видишь т9 тож не оч пока чтт работает"),
+            "символы и язык надо местами поменять. как видишь т9 тож не оч пока что работает"
+        );
+        assert_eq!(correct("над домом над мостом"), "над домом над мостом");
+        assert_eq!(correct("над сначала исправить"), "надо сначала исправить");
+        assert_eq!(correct("над поменять"), "надо поменять");
+        assert_eq!(correct("разрншаю"), "разрешаю");
+    }
+
+    #[test]
+    fn multi_edit_search_uses_full_frequency_data() {
+        assert!(possible_two_edits(&['a', 'b', 'c'], &['a', 'd', 'e']));
+        assert!(!possible_two_edits(&['a', 'b', 'c'], &['x', 'y', 'z']));
+        // Two errors, not an explicit typo pair: search beyond starter WORDS.
+        let candidates = ranked_candidates("симвооыы", "");
+        assert!(candidates.iter().any(|x| x.2 == "символы"));
     }
 
     #[test]

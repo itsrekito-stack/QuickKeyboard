@@ -2,6 +2,8 @@
 //! Weights approximate relative commonness, not measured corpus frequencies.
 
 pub const PROTECTED: &[&str] = &[
+    "тож",
+    "оч",
     "accuracy",
     "afk",
     "amazon",
@@ -537,6 +539,16 @@ pub const PROTECTED: &[&str] = &[
 // Only manually reviewed unambiguous or near-unambiguous spelling errors are
 // eligible for automatic replacement. Strong single-edit dictionary matches may also be corrected.
 pub const SAFE_TYPOS: &[(&str, &str)] = &[
+    ("симаолв", "символы"),
+    ("символв", "символы"),
+    ("симаолы", "символы"),
+    ("чтт", "что"),
+    ("разрншаю", "разрешаю"),
+    ("эндгецме", "эндгейме"),
+    ("полноцннный", "полноценный"),
+    ("темк", "тему"),
+    ("поменчть", "поменять"),
+    ("раьотает", "работает"),
     ("farminf", "farming"),
     ("farmimg", "farming"),
     ("farmnig", "farming"),
