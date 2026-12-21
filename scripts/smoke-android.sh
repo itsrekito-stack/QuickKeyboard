@@ -86,8 +86,35 @@ for n in nodes:
         keys[t] = center(n)
     if n.get("content-desc") == "Space":
         keys[" "] = center(n)
-assert all(c in keys for c in "привнт "), "Russian keyboard keys unavailable"
-cmd = "; ".join(f"input tap {keys[c][0]} {keys[c][1]}" for c in "привнт ")
+word = "привнт"
+if not all(c in keys for c in word):
+    # UIAutomator exposes only the active application window on some Android
+    # builds, even though the separate IME window is shown. Derive key centers
+    # from the real IME window height and its known default row geometry.
+    dump = open("smoke-ime.txt").read()
+    assert "mIsInputViewShown=true" in dump, "IME input view not shown"
+    nav = re.search(r"mNavigationBarFrame=.*?0,\d+-(\d+),(\d+)\}", dump)
+    assert nav, "Cannot locate IME window from its navigation frame"
+    width, ime_height = map(int, nav.groups())
+    size = subprocess.check_output([adb, "shell", "wm", "size"], text=True)
+    screen_width, screen_height = map(int, re.findall(r"(\d+)x(\d+)", size)[-1])
+    density = subprocess.check_output([adb, "shell", "wm", "density"], text=True)
+    scale = int(re.findall(r"(\d+)", density)[-1]) / 160
+    assert width == screen_width and 0 < ime_height < screen_height
+    dp = lambda n: int(n * scale + 0.5)
+    top = screen_height - ime_height
+    # Match the 2dp inset, 36dp toolbar, 52dp letter rows and weighted shift/delete.
+    inset = dp(2)
+    rows = ["йцукенгшщзхъ", "фывапролджэ", "ячсмитьбю"]
+    for row, letters in enumerate(rows):
+        offset = 1.35 if row == 2 else 0
+        total = len(letters) + (2.7 if row == 2 else 0)
+        for column, letter in enumerate(letters):
+            x = round(inset + (width - 2*inset) * (offset + column + 0.5) / total)
+            y = top + inset + dp(36) + row * dp(52) + dp(52)//2
+            keys[letter] = (x, y)
+    print("Using IME geometry fallback:", {c: keys[c] for c in word})
+cmd = "; ".join(f"input tap {keys[c][0]} {keys[c][1]}" for c in word)
 subprocess.run([adb, "shell", cmd], check=True)
 time.sleep(4)
 subprocess.run([adb, "shell", "uiautomator", "dump", "/sdcard/quickkeyboard-correction.xml"], check=True)
