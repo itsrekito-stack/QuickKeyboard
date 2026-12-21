@@ -47,3 +47,9 @@ Set `QK_KEYSTORE_B64`, `QK_STORE_PASSWORD`, `QK_KEY_ALIAS`, and `QK_KEY_PASSWORD
 - User-level learning, touch adaptation and stronger multilingual contextual inference will be improved in subsequent versions, guided by real touch data and explicit consent. No external keyboard code or proprietary assets are used.
 
 See [research](docs/research.md), [device test plan](docs/testing.md), [audit](docs/judge-audit.md), and [changelog](CHANGELOG.md). MIT license.
+
+### Expanded multilingual dictionary (0.1.3)
+QuickKeyboard uses offline Russian, Polish and English frequency lists from
+[FrequencyWords 2018](https://github.com/hermitdave/FrequencyWords), licensed
+CC BY-SA 4.0 (see engine/data/README.md). English and Polish share one QWERTY
+layout; both dictionaries are consulted automatically with local word context.

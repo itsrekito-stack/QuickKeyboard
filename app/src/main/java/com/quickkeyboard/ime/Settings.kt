@@ -34,10 +34,10 @@ object Settings {
     fun privateMode(context: Context): Boolean = bool(context, KEY_PRIVATE, false)
     fun theme(context: Context): String = str(context, KEY_THEME, "system")
     fun keyHeight(context: Context): Int = int(context, KEY_HEIGHT, 52).coerceIn(38, 68)
-    fun keyGap(context: Context): Int = int(context, KEY_GAP, 2).coerceIn(1, 5)
+    fun keyGap(context: Context): Int = int(context, KEY_GAP, 1).coerceIn(1, 5)
     fun radius(context: Context): Int = int(context, KEY_RADIUS, 8).coerceIn(3, 18)
     fun haptics(context: Context): Boolean = bool(context, KEY_HAPTICS, true)
     fun languageLongPress(context: Context): Boolean = bool(context, KEY_LANG_HOLD, true)
     fun language(context: Context): String =
-        str(context, KEY_LANGUAGE, "ru").takeIf { it in listOf("ru", "en", "pl") } ?: "ru"
+        if (str(context, KEY_LANGUAGE, "ru") == "ru") "ru" else "pl"
 }

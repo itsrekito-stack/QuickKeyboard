@@ -3,6 +3,7 @@
 
 mod lexicon;
 use lexicon::{BIGRAMS, PROTECTED, SAFE_TYPOS, WORDS};
+use std::{collections::BTreeMap, sync::OnceLock};
 
 const MAX_INPUT_BYTES: usize = 8192;
 const MAX_WORD_CHARS: usize = 32;
@@ -114,17 +115,70 @@ fn protected(word: &str) -> bool {
     PROTECTED.contains(&word)
 }
 
+// Each word stores independent frequency ranks for Russian, Polish and English.
+type Lexeme = [u16; 3];
+fn dictionary() -> &'static BTreeMap<&'static str, Lexeme> {
+    static DICT: OnceLock<BTreeMap<&'static str, Lexeme>> = OnceLock::new();
+    DICT.get_or_init(|| {
+        let mut words = BTreeMap::<&str, Lexeme>::new();
+        for (lang, data) in [
+            include_str!("../data/ru.tsv"),
+            include_str!("../data/pl.tsv"),
+            include_str!("../data/en.tsv"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            for (rank, line) in data.lines().enumerate() {
+                if let Some((word, _)) = line.split_once('	') {
+                    // Relative rank rather than raw corpus size works across languages.
+                    let weight = match rank {
+                        0..=999 => 32,
+                        1000..=4999 => 26,
+                        5000..=14999 => 20,
+                        15000..=29999 => 14,
+                        _ => 8,
+                    };
+                    words.entry(word).or_default()[lang] = weight;
+                }
+            }
+        }
+        for &(word, weight) in WORDS {
+            let entry = words.entry(word).or_default();
+            if word_script(word) == Some(Script::Cyrillic) {
+                entry[0] = entry[0].max(weight);
+            } else if entry[1] == 0 && entry[2] == 0 {
+                entry[1] = weight;
+                entry[2] = weight;
+            }
+        }
+        words
+    })
+}
+
 fn known(word: &str) -> bool {
-    protected(word) || WORDS.iter().any(|(candidate, _)| *candidate == word)
+    protected(word) || dictionary().contains_key(word)
 }
 
 fn safe_replacement(word: &str) -> Option<&'static str> {
-    if known(word) {
+    // Reviewed typos take precedence over noisy subtitle-corpus entries.
+    if protected(word) {
         return None;
     }
     SAFE_TYPOS
         .iter()
         .find_map(|(typo, fix)| (*typo == word).then_some(*fix))
+}
+
+fn likely_language(previous: &str) -> Option<usize> {
+    let weights = dictionary().get(previous)?;
+    match weights {
+        [0, pl, 0] if *pl > 0 => Some(1),
+        [0, 0, en] if *en > 0 => Some(2),
+        [0, pl, en] if *pl >= *en + 12 => Some(1),
+        [0, pl, en] if *en >= *pl + 12 => Some(2),
+        _ => None,
+    }
 }
 
 /// Correct reviewed typos and high-confidence, single-edit dictionary matches.
@@ -136,6 +190,7 @@ pub fn correct(text: &str) -> String {
         return text.to_owned();
     }
     let mut result = String::with_capacity(text.len());
+    let mut previous = String::new();
     for with_space in text.split_inclusive(char::is_whitespace) {
         let segment = with_space.trim_end_matches(char::is_whitespace);
         let suffix = &with_space[segment.len()..];
@@ -143,14 +198,18 @@ pub fn correct(text: &str) -> String {
             let style = casing(word)?;
             let lower = word.to_lowercase();
             // The common all-uppercase case is intentionally not touched.
-            let fixed = safe_replacement(&lower).or_else(|| confident_replacement(&lower))?;
+            let fixed = safe_replacement(&lower).or_else(|| confident_replacement(&lower, &previous))?;
             Some((before, styled(fixed, style), after))
         });
         if let Some((before, fixed, after)) = fix {
             result.push_str(before);
+            previous = fixed.to_lowercase();
             result.push_str(&fixed);
             result.push_str(after);
         } else {
+            if let Some((_, word, _)) = token_parts(segment) {
+                previous = word.to_lowercase();
+            }
             result.push_str(segment);
         }
         result.push_str(suffix);
@@ -163,7 +222,7 @@ fn coordinate(c: char) -> Option<(i16, i16)> {
     // and ЙЦУКЕН staggering. Polish diacritics map to their base character.
     let c = base_char(c);
     let roman = ["qwertyuiop", "asdfghjkl", "zxcvbnm"];
-    let russian = ["йцукенгшщзхъ", "фывапролджэ", "ячсмитьбюё"];
+    let russian = ["йцукенгшщзх", "фывапролджэ", "ячсмитьбю"];
     let rows = if script(c)? == Script::Cyrillic {
         russian
     } else {
@@ -171,7 +230,7 @@ fn coordinate(c: char) -> Option<(i16, i16)> {
     };
     for (row, keys) in rows.iter().enumerate() {
         if let Some(col) = keys.chars().position(|key| key == c) {
-            let offsets = [0i16, 3, 8];
+            let offsets = if script(c) == Some(Script::Cyrillic) { [0i16, 0, 10] } else { [0i16, 5, 15] };
             return Some((col as i16 * 10 + offsets[row], row as i16 * 10));
         }
     }
@@ -180,6 +239,8 @@ fn coordinate(c: char) -> Option<(i16, i16)> {
 
 fn base_char(c: char) -> char {
     match c {
+        'ё' => 'е',
+        'ъ' => 'ь',
         'ą' => 'a',
         'ć' => 'c',
         'ę' => 'e',
@@ -237,46 +298,98 @@ fn distance(a: &str, b: &str) -> u16 {
     previous[b.len()]
 }
 
-/// A conservative single-edit gate. Match only a unique high-confidence
-/// candidate; do not auto-complete prefixes or substitute ambiguous vocabulary.
-fn confident_replacement(word: &str) -> Option<&'static str> {
-    let len = word.chars().count();
-    let token_script = word_script(word)?;
-    if len < 4 || known(word) || WORDS.iter().any(|(w, _)| w.starts_with(word)) {
-        return None;
-    }
-    let mut best: Option<(u16, &'static str)> = None;
-    let mut runner_up = u16::MAX;
-    for &(candidate, _) in WORDS {
-        if word_script(candidate) != Some(token_script)
-            || len.abs_diff(candidate.chars().count()) > 1
-        {
-            continue;
-        }
-        let cost = distance(word, candidate);
-        // Include competing less-frequent words when checking ambiguity.
-        if cost > 125 {
-            continue;
-        }
-        if best.is_some_and(|(_, w)| w == candidate) {
-            continue;
-        }
-        if best.is_none_or(|(score, _)| cost < score) {
-            if let Some((score, _)) = best {
-                runner_up = runner_up.min(score);
+// Enumerate one-edit neighbors and look them up instead of scanning 140k
+// entries per keystroke. Also handle two edits against the tiny starter list.
+fn ranked_candidates(word: &str, previous: &str) -> Vec<(i32, u16, &'static str)> {
+    let Some(token_script) = word_script(word) else {
+        return vec![];
+    };
+    let alphabet = if token_script == Script::Cyrillic {
+        "абвгдеёжзийклмнопрстуфхцчшщъыьэюя"
+    } else {
+        "abcdefghijklmnopqrstuvwxyząćęłńóśźż"
+    };
+    let chars: Vec<char> = word.chars().collect();
+    let len = chars.len();
+    let mut matches = BTreeMap::<&str, u16>::new();
+    let mut lookup = |variant: &[char], cost: u16| {
+        let key: String = variant.iter().collect();
+        if key != word {
+            if let Some((&candidate, _)) = dictionary().get_key_value(key.as_str()) {
+                matches.entry(candidate).and_modify(|v| *v = (*v).min(cost)).or_insert(cost);
             }
-            best = Some((cost, candidate));
-        } else {
-            runner_up = runner_up.min(cost);
+        }
+    };
+    for i in 0..len {
+        let mut variant = chars.clone();
+        variant.remove(i);
+        lookup(&variant, 100);
+        for c in alphabet.chars() {
+            if c != chars[i] {
+                variant = chars.clone();
+                variant[i] = c;
+                lookup(&variant, replacement_cost(chars[i], c));
+            }
+        }
+        if i + 1 < len {
+            variant = chars.clone();
+            variant.swap(i, i + 1);
+            lookup(&variant, 60);
         }
     }
-    let (cost, candidate) = best?;
-    if runner_up < cost + 25 {
+    for i in 0..=len {
+        for c in alphabet.chars() {
+            let mut variant = chars.clone();
+            variant.insert(i, c);
+            lookup(&variant, 100);
+        }
+    }
+    // A small bounded fallback for multi-neighbor errors.
+    for &(candidate, _) in WORDS {
+        if word_script(candidate) == Some(token_script)
+            && len.abs_diff(candidate.chars().count()) <= 1
+            && candidate != word
+        {
+            let cost = distance(word, candidate);
+            if cost <= 160 {
+                matches.entry(candidate).or_insert(cost);
+            }
+        }
+    }
+    let preferred = likely_language(previous);
+    let mut ranked: Vec<_> = matches
+        .into_iter()
+        .filter_map(|(candidate, cost)| {
+            if cost > if len < 5 { 100 } else { 160 } {
+                return None;
+            }
+            let weights = dictionary().get(candidate)?;
+            let frequency = *weights.iter().max()?;
+            let context = preferred.map_or(0, |lang| {
+                if weights[lang] > 0 { 14 } else { -14 }
+            });
+            let bigram = if BIGRAMS.contains(&(previous, candidate)) { 30 } else { 0 };
+            Some((i32::from(cost) - i32::from(frequency) - context - bigram, cost, candidate))
+        })
+        .collect();
+    ranked.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.2.cmp(b.2)));
+    ranked
+}
+
+fn confident_replacement(word: &str, previous: &str) -> Option<&'static str> {
+    let len = word.chars().count();
+    if len < 4 || known(word) {
         return None;
     }
-    // Neighbor substitutions/transpositions, diacritics, or a single insertion
-    // or deletion on longer words. Arbitrary same-length substitutions are
-    // suggestion-only because they may be valid unlisted vocabulary.
+    // Do not autocorrect an unfinished valid prefix.
+    if dictionary().range::<str, _>((std::ops::Bound::Included(word), std::ops::Bound::Unbounded)).next().is_some_and(|(w, _)| w.starts_with(word)) {
+        return None;
+    }
+    let ranked = ranked_candidates(word, previous);
+    let &(score, cost, candidate) = ranked.first()?;
+    if ranked.get(1).is_some_and(|next| next.0 < score + 18) {
+        return None;
+    }
     if cost <= 60 || (cost == 100 && len >= 5 && len != candidate.chars().count()) {
         Some(candidate)
     } else {
@@ -285,47 +398,20 @@ fn confident_replacement(word: &str) -> Option<&'static str> {
 }
 
 fn candidates(word: &str, previous: &str) -> Vec<String> {
-    let (style, lower) = match casing(word) {
-        Some(style) => (style, word.to_lowercase()),
-        None => return vec![],
-    };
-    let Some(token_script) = word_script(&lower) else {
+    let Some(style) = casing(word) else {
         return vec![];
     };
-    if known(&lower) {
-        return vec![];
-    }
+    let lower = word.to_lowercase();
     if let Some(fix) = safe_replacement(&lower) {
         return vec![styled(fix, style)];
     }
-
-    let len = lower.chars().count();
-    if !(3..=MAX_WORD_CHARS).contains(&len) {
+    if known(&lower) || !(3..=MAX_WORD_CHARS).contains(&lower.chars().count()) {
         return vec![];
     }
-
-    let max_cost = if len < 5 { 100 } else { 160 };
-    let mut ranked = Vec::<(i32, &str)>::new();
-    for &(candidate, frequency) in WORDS {
-        if word_script(candidate) != Some(token_script)
-            || len.abs_diff(candidate.chars().count()) > 1
-        {
-            continue;
-        }
-        let cost = distance(&lower, candidate);
-        if cost == 0 || cost > max_cost {
-            continue;
-        }
-        let bigram = BIGRAMS.contains(&(previous, candidate));
-        let score = i32::from(cost) - i32::from(frequency) - if bigram { 30 } else { 0 };
-        ranked.push((score, candidate));
-    }
-    ranked.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
-    ranked.dedup_by_key(|item| item.1);
-    ranked
+    ranked_candidates(&lower, previous)
         .into_iter()
         .take(3)
-        .map(|(_, candidate)| styled(candidate, style))
+        .map(|(_, _, candidate)| styled(candidate, style))
         .collect()
 }
 
@@ -472,6 +558,16 @@ mod tests {
         assert_eq!(suggest("хочу Скачатт!"), vec!["Скачать"]);
         assert_eq!(suggest("po porstu"), vec!["prostu"]);
         assert_eq!(suggest(""), Vec::<String>::new());
+    }
+
+    #[test]
+    fn large_multilingual_lexicon() {
+        assert!(dictionary().len() >= 100_000);
+        assert!(dictionary().contains_key("farming"));
+        assert_eq!(correct("poe2 farminf"), "poe2 farming");
+        assert_eq!(correct("I am farming dzęikuję"), "I am farming dziękuję");
+        assert_eq!(correct("бля чел фармить билд"), "бля чел фармить билд");
+        assert_eq!(correct("приве клавиатур не знаю test"), "приве клавиатур не знаю test");
     }
 
     #[test]
