@@ -6,7 +6,8 @@ internal data class EditorSnapshot(
     val end: Int,
     val before: String,
     val selected: String?,
-    val after: String
+    val after: String,
+    val absolutePosition: Boolean = true
 ) {
     val collapsed: Boolean get() = start == end
 }
@@ -89,3 +90,4 @@ internal object OwnedText {
             next.before.endsWith((original.before.dropLast(owned.length) + replacement).takeLast(CONTEXT_LIMIT)) &&
             next.after == original.after
 }
+

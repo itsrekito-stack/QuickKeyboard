@@ -1,6 +1,13 @@
 package com.quickkeyboard.ime
 
 import android.content.Intent
+import android.content.ClipboardManager
+import android.content.ClipDescription
+import android.net.Uri
+import android.widget.Toast
+import android.view.inputmethod.InputContentInfo
+import java.io.File
+import java.util.UUID
 import android.content.res.Configuration
 import android.inputmethodservice.InputMethodService
 import android.os.Build
@@ -24,6 +31,20 @@ class QuickImeService : InputMethodService(), KeyboardView.Listener {
     private val handler = Handler(Looper.getMainLooper())
     private val engineExecutor = Executors.newSingleThreadExecutor()
     private val revision = AtomicLong(0)
+    private val clipboardExecutor = Executors.newSingleThreadExecutor()
+    private val clipboard by lazy { getSystemService(ClipboardManager::class.java) }
+    private val clipboardItems = mutableListOf<ClipboardEntry>()
+    private var clipboardGeneration = 0L
+    private var lastClipboardUri: Uri? = null
+    private var clipboardListening = false
+    private val clipListener = ClipboardManager.OnPrimaryClipChangedListener { collectClipboard() }
+
+    override fun onCreate() {
+        super.onCreate()
+        ClipboardImageProvider.directory(this).listFiles()?.forEach { it.delete() }
+        // Warm the native dictionary off the UI thread, not after the first pause.
+        engineExecutor.execute { if (NativeEngine.available) NativeEngine.correct("quickkeybaord") }
+    }
     private var keyboard: KeyboardView? = null
     private var fieldProtected = true
     private var noLearning = false
@@ -68,6 +89,7 @@ class QuickImeService : InputMethodService(), KeyboardView.Listener {
         active = true
         fieldProtected = isProtected(attribute)
         noLearning = requestsPrivacy(attribute)
+        if (!clipboardAllowed()) clearClipboard()
         lastSelectionStart = attribute?.initialSelStart ?: -1
         lastSelectionEnd = attribute?.initialSelEnd ?: -1
         super.onStartInput(attribute, restarting)
@@ -79,20 +101,25 @@ class QuickImeService : InputMethodService(), KeyboardView.Listener {
         visible = true
         fieldProtected = isProtected(info)
         noLearning = requestsPrivacy(info)
+        if (!clipboardAllowed()) clearClipboard()
         lastSelectionStart = info?.initialSelStart ?: -1
         lastSelectionEnd = info?.initialSelEnd ?: -1
         super.onStartInputView(info, restarting)
         refreshKeyboard()
+        startClipboardListening()
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
         visible = false
+        stopClipboardListening()
+        keyboard?.hideClipboard()
         clearOwnership()
         super.onFinishInputView(finishingInput)
     }
 
     override fun onFinishInput() {
         active = false
+        stopClipboardListening()
         fieldProtected = true
         visible = false
         clearOwnership()
@@ -104,10 +131,13 @@ class QuickImeService : InputMethodService(), KeyboardView.Listener {
     override fun onWindowShown() {
         super.onWindowShown()
         visible = true
+        startClipboardListening()
     }
 
     override fun onWindowHidden() {
         visible = false
+        stopClipboardListening()
+        keyboard?.hideClipboard()
         clearOwnership()
         super.onWindowHidden()
     }
@@ -121,6 +151,9 @@ class QuickImeService : InputMethodService(), KeyboardView.Listener {
         active = false
         visible = false
         clearOwnership()
+        stopClipboardListening()
+        clearClipboard()
+        clipboardExecutor.shutdownNow()
         engineExecutor.shutdownNow()
         keyboard = null
         super.onDestroy()
@@ -144,10 +177,9 @@ class QuickImeService : InputMethodService(), KeyboardView.Listener {
         if (info == null) return true
         val type = info.inputType
         if (type and InputType.TYPE_MASK_CLASS != InputType.TYPE_CLASS_TEXT) return true
-        // Search fields often request no suggestions; our explicitly enabled local
-        // correction remains available for search, never for passwords/URLs.
-        if (type and InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS != 0 &&
-            info.imeOptions and EditorInfo.IME_MASK_ACTION != EditorInfo.IME_ACTION_SEARCH) return true
+        // NO_SUGGESTIONS is commonly set by normal chat/web editors too.
+        // Honor actual sensitive variations; local user-enabled correction is
+        // not equivalent to the Android candidate strip.
         return when (type and InputType.TYPE_MASK_VARIATION) {
             InputType.TYPE_TEXT_VARIATION_PASSWORD, InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD,
             InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD, InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS,
@@ -225,7 +257,7 @@ class QuickImeService : InputMethodService(), KeyboardView.Listener {
     }
 
     /** One consistent editor response containing both selection and surrounding text. */
-    private fun snapshot(connection: InputConnection): EditorSnapshot? {
+    private fun snapshot(connection: InputConnection, expectedStart: Int? = null, expectedEnd: Int? = expectedStart): EditorSnapshot? {
         if (!canAnalyze() || connection !== currentInputConnection) return null
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -238,12 +270,25 @@ class QuickImeService : InputMethodService(), KeyboardView.Listener {
                 hintMaxChars = OwnedText.CONTEXT_LIMIT + OwnedText.AFTER_LIMIT
                 hintMaxLines = 12
             }
-            val extracted = connection.getExtractedText(request, 0) ?: return null
-            return parseSnapshot(extracted.text ?: return null, extracted.startOffset,
-                extracted.selectionStart, extracted.selectionEnd)
-        } catch (_: RuntimeException) {
-            return null
-        }
+            val extracted = connection.getExtractedText(request, 0)
+            if (extracted?.text != null) {
+                parseSnapshot(extracted.text, extracted.startOffset,
+                    extracted.selectionStart, extracted.selectionEnd)?.let { return it }
+            }
+        } catch (_: RuntimeException) { }
+        // WebView/Compose editors sometimes return neither an absolute
+        // surrounding offset nor extracted text. Read only a collapsed,
+        // known cursor and verify the exact owned suffix before replacement.
+        return try {
+            val start = expectedStart ?: lastSelectionStart
+            val end = expectedEnd ?: lastSelectionEnd
+            if (start < 0 || end < start || end - start > OwnedText.MAX_OWNED) return null
+            val before = connection.getTextBeforeCursor(OwnedText.CONTEXT_LIMIT, 0)?.toString() ?: return null
+            val after = connection.getTextAfterCursor(OwnedText.AFTER_LIMIT, 0)?.toString() ?: return null
+            val selected = connection.getSelectedText(0)?.toString().orEmpty()
+            if (before.length > start || selected.length != end - start) return null
+            EditorSnapshot(start, end, before, selected, after, absolutePosition = false)
+        } catch (_: RuntimeException) { null }
     }
 
     override fun onText(text: String) {
@@ -476,10 +521,10 @@ class QuickImeService : InputMethodService(), KeyboardView.Listener {
         if (snapshot(connection) != before || !OwnedText.matchesOwned(before, old)) return null
         // Android 14+ provides a range-replacement API. Unlike separate deletion
         // and insertion, this targets the validated absolute range directly.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        if (before.absolutePosition && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             try {
                 val succeeded = connection.replaceText(before.start - old.length, before.end, replacement, 1, null)
-                val next = snapshot(connection)
+                val next = snapshot(connection, if (succeeded) before.start - old.length + replacement.length else null)
                 if (succeeded && next != null && OwnedText.matchesReplacement(before, next, old, replacement)) {
                     return next
                 }
@@ -501,14 +546,14 @@ class QuickImeService : InputMethodService(), KeyboardView.Listener {
         var selectionRequested = false
         try {
             batch = connection.beginBatchEdit()
-            if (!batch || snapshot(connection) != before) return null
+            if (snapshot(connection) != before) return null
             if (!connection.setSelection(before.start - old.length, before.end)) return null
             selectionRequested = true
-            val selected = snapshot(connection) ?: return null
+            val selected = snapshot(connection, before.start - old.length, before.end) ?: return null
             if (!OwnedText.matchesSelection(before, selected, old)) return null
             if (!connection.commitText(replacement, 1)) return null
             commitSucceeded = true
-            val next = snapshot(connection) ?: return null
+            val next = snapshot(connection, before.start - old.length + replacement.length) ?: return null
             return next.takeIf { OwnedText.matchesReplacement(before, it, old, replacement) }
         } catch (_: RuntimeException) {
             return null
@@ -517,7 +562,7 @@ class QuickImeService : InputMethodService(), KeyboardView.Listener {
                 // Restore only the exact selection we requested, verified anew
                 // even if the earlier selection snapshot was unavailable.
                 try {
-                    val current = snapshot(connection)
+                    val current = snapshot(connection, before.start - old.length, before.end)
                     if (current != null && current.start == before.start - old.length &&
                         current.end == before.end && current.selected == old) {
                         connection.setSelection(before.end, before.end)
@@ -538,6 +583,128 @@ class QuickImeService : InputMethodService(), KeyboardView.Listener {
     override fun onPrivateModeChanged(enabled: Boolean) {
         clearOwnership()
         keyboard?.setPrivateMode(enabled)
+        if (enabled) { stopClipboardListening(); clearClipboard(); keyboard?.hideClipboard() } else startClipboardListening()
+    }
+
+    private fun clipboardAllowed() = !fieldProtected && !noLearning && !Settings.privateMode(this)
+
+    private fun startClipboardListening() {
+        if (!visible || !clipboardAllowed()) return
+        if (!clipboardListening) {
+            runCatching { clipboard?.addPrimaryClipChangedListener(clipListener) }
+            clipboardListening = true
+        }
+    }
+
+    private fun stopClipboardListening() {
+        if (clipboardListening) runCatching { clipboard?.removePrimaryClipChangedListener(clipListener) }
+        clipboardListening = false
+        lastClipboardUri = null
+    }
+
+    private fun collectClipboard() {
+        if (!visible || !clipboardAllowed()) return
+        val clip = runCatching { clipboard?.primaryClip }.getOrNull() ?: return
+        if (clip.itemCount == 0) return
+        if (clip.description.extras?.getBoolean("android.content.extra.IS_SENSITIVE", false) == true) return
+        val item = clip.getItemAt(0)
+        val text = item.text?.toString()?.take(20000)
+        if (!text.isNullOrEmpty()) {
+            addClipboard(ClipboardEntry.Text(text))
+        }
+        val uri = item.uri ?: return
+        val mime = runCatching { contentResolver.getType(uri) }.getOrNull()
+            ?: (0 until clip.description.mimeTypeCount).map(clip.description::getMimeType)
+                .firstOrNull { it.startsWith("image/") }
+        if (uri.scheme != "content" || mime == null || !mime.startsWith("image/") ||
+            mime == "image/*" || mime == "image/svg+xml" || uri == lastClipboardUri) return
+        lastClipboardUri = uri
+        val generation = clipboardGeneration
+        clipboardExecutor.execute {
+            val file = File(ClipboardImageProvider.directory(this), UUID.randomUUID().toString())
+            val copied = runCatching {
+                contentResolver.openInputStream(uri)?.use { input ->
+                    file.outputStream().use { output ->
+                        val buffer = ByteArray(32768)
+                        var total = 0L
+                        while (true) {
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            total += count
+                            if (total > 16L * 1024 * 1024) error("Clipboard image too large")
+                            output.write(buffer, 0, count)
+                        }
+                        total > 0
+                    }
+                } == true
+            }.getOrDefault(false)
+            handler.post {
+                if (!copied || generation != clipboardGeneration || !clipboardAllowed()) {
+                    file.delete()
+                    if (!copied && lastClipboardUri == uri) lastClipboardUri = null
+                } else {
+                    addClipboard(ClipboardEntry.Image(file.name, mime))
+                }
+            }
+        }
+    }
+
+    private fun addClipboard(value: ClipboardEntry) {
+        clipboardItems.remove(value)
+        clipboardItems.add(0, value)
+        while (clipboardItems.size > 12 || clipboardItems.count { it is ClipboardEntry.Image } > 4) {
+            val index = if (clipboardItems.count { it is ClipboardEntry.Image } > 4)
+                clipboardItems.indexOfLast { it is ClipboardEntry.Image } else clipboardItems.lastIndex
+            removeClipboardFile(clipboardItems.removeAt(index))
+        }
+        keyboard?.setClipboardItems(clipboardItems.toList())
+    }
+
+    private fun removeClipboardFile(entry: ClipboardEntry) {
+        if (entry is ClipboardEntry.Image) {
+            val uri = ClipboardImageProvider.uri(this, entry.id, entry.mime)
+            runCatching { revokeUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            File(ClipboardImageProvider.directory(this), entry.id).delete()
+        }
+    }
+
+    private fun clearClipboard() {
+        clipboardGeneration++
+        lastClipboardUri = null
+        clipboardItems.forEach(::removeClipboardFile)
+        clipboardItems.clear()
+        keyboard?.setClipboardItems(emptyList())
+    }
+
+    override fun onClipboardOpen() {
+        if (!clipboardAllowed()) return
+        keyboard?.setClipboardItems(clipboardItems.toList())
+        collectClipboard()
+    }
+
+    override fun onClipboardClear() = clearClipboard()
+
+    override fun onClipboardPaste(entry: ClipboardEntry) {
+        if (!clipboardAllowed()) return
+        val connection = currentInputConnection ?: return
+        clearOwnership()
+        keyboard?.hideClipboard()
+        val accepted = try {
+            when (entry) {
+                is ClipboardEntry.Text -> connection.commitText(entry.value, 1)
+                is ClipboardEntry.Image -> {
+                    val types = currentInputEditorInfo?.contentMimeTypes.orEmpty()
+                    if (types.none { ClipDescription.compareMimeTypes(entry.mime, it) }) false
+                    else connection.commitContent(
+                        InputContentInfo(ClipboardImageProvider.uri(this, entry.id, entry.mime),
+                            ClipDescription("Clipboard image", arrayOf(entry.mime)), null),
+                        InputConnection.INPUT_CONTENT_GRANT_READ_URI_PERMISSION, null)
+                }
+            }
+        } catch (_: RuntimeException) { false }
+        if (!accepted) Toast.makeText(this, "This app does not accept this clipboard item", Toast.LENGTH_SHORT).show()
+        lastSelectionStart = -1
+        lastSelectionEnd = -1
     }
 
     override fun onLanguageChanged(language: String) {
@@ -547,3 +714,4 @@ class QuickImeService : InputMethodService(), KeyboardView.Listener {
         state = null
     }
 }
+

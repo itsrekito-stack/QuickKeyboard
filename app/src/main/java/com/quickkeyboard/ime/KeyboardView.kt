@@ -3,6 +3,10 @@ package com.quickkeyboard.ime
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.BitmapFactory
+import android.widget.ImageView
+import android.widget.ScrollView
+import java.io.File
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
 import android.os.Handler
@@ -35,6 +39,9 @@ class KeyboardView(context: Context, private val listener: Listener) : LinearLay
         fun onSettings()
         fun onPrivateModeChanged(enabled: Boolean) {}
         fun onLanguageChanged(language: String) {}
+        fun onClipboardOpen()
+        fun onClipboardPaste(entry: ClipboardEntry)
+        fun onClipboardClear()
     }
 
     private enum class Kind { TEXT, SPACE, LANG, SHIFT, DELETE, ENTER, SYMBOL, EMOJI, PAGE }
@@ -56,6 +63,30 @@ class KeyboardView(context: Context, private val listener: Listener) : LinearLay
     private var suggestion: String? = null
     private var extras: List<String> = emptyList()
     private var toolbar: LinearLayout? = null
+    private var clipboardVisible = false
+    private var clipboardItems: List<ClipboardEntry> = emptyList()
+
+    fun setClipboardItems(items: List<ClipboardEntry>) {
+        clipboardItems = items
+        if (clipboardVisible) rebuild()
+    }
+
+    fun hideClipboard() {
+        if (clipboardVisible) {
+            clipboardVisible = false
+            rebuild()
+        }
+    }
+
+    private fun clipboardAllowed() = !sensitive && !editorPrivate && !privateMode
+
+    private fun showClipboard() {
+        if (!clipboardAllowed()) return
+        clipboardVisible = true
+        extras = emptyList()
+        rebuild()
+        listener.onClipboardOpen()
+    }
     private val dpScale get() = resources.displayMetrics.density
     private fun dp(value: Float) = (value * dpScale).roundToInt()
     private fun dp(value: Int) = dp(value.toFloat())
@@ -72,6 +103,7 @@ class KeyboardView(context: Context, private val listener: Listener) : LinearLay
         lang = Settings.language(context)
         privateMode = Settings.privateMode(context)
         extras = emptyList()
+        clipboardVisible = false
         rebuild()
     }
 
@@ -88,6 +120,7 @@ class KeyboardView(context: Context, private val listener: Listener) : LinearLay
         if (this.sensitive == sensitive) return
         this.sensitive = sensitive
         if (sensitive) {
+            hideClipboard()
             canUndo = false
             suggestion = null
             extras = emptyList()
@@ -98,12 +131,14 @@ class KeyboardView(context: Context, private val listener: Listener) : LinearLay
     fun setPrivateMode(enabled: Boolean) {
         if (privateMode == enabled) return
         privateMode = enabled
+        if (enabled) hideClipboard()
         if (extras.isEmpty()) buildToolbar()
     }
 
     fun setEditorPrivate(enabled: Boolean) {
         if (editorPrivate == enabled) return
         editorPrivate = enabled
+        if (enabled) hideClipboard()
         if (extras.isEmpty()) buildToolbar()
     }
 
@@ -177,7 +212,11 @@ class KeyboardView(context: Context, private val listener: Listener) : LinearLay
         buildToolbar()
         val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         val h = if (landscape) Settings.keyHeight(context).coerceAtMost(42) else Settings.keyHeight(context)
-        for (keys in rows()) addView(KeyRow(keys), LayoutParams(LayoutParams.MATCH_PARENT, dp(h)))
+        if (clipboardVisible && clipboardAllowed()) {
+            renderClipboard(h * rows().size)
+        } else {
+            for (keys in rows()) addView(KeyRow(keys), LayoutParams(LayoutParams.MATCH_PARENT, dp(h)))
+        }
     }
 
     private fun barItem(label: String, description: String, enabled: Boolean, weight: Float,
@@ -205,6 +244,12 @@ class KeyboardView(context: Context, private val listener: Listener) : LinearLay
 
     private fun buildToolbar() {
         toolbar?.removeAllViews() ?: return
+        if (clipboardVisible) {
+            barItem("←", "Back to keyboard", true, 1f) { hideClipboard() }
+            barItem("Clipboard", "Clipboard history", false, 3f) {}
+            barItem("Clear", "Clear clipboard history", true, 1.5f) { listener.onClipboardClear() }
+            return
+        }
         if (extras.isNotEmpty()) {
             val options = extras
             options.forEach { option ->
@@ -221,6 +266,7 @@ class KeyboardView(context: Context, private val listener: Listener) : LinearLay
             return
         }
         barItem("⚙", "QuickKeyboard settings", true, .8f) { listener.onSettings() }
+        barItem("▣", "Open clipboard", clipboardAllowed(), .9f) { showClipboard() }
         val canCorrect = !sensitive && Settings.correctionMode(context) != "off"
         barItem("✓", "Correct text", canCorrect, .8f) { listener.onCorrect() }
         barItem(suggestion ?: if (sensitive) "Protected" else if (canCorrect) "RU · PL · EN" else "Autocorrect off",
@@ -237,6 +283,63 @@ class KeyboardView(context: Context, private val listener: Listener) : LinearLay
             listener.onPrivateModeChanged(privateMode)
             buildToolbar()
         }
+    }
+
+    private fun renderClipboard(heightDp: Int) {
+        val scroll = ScrollView(context).apply { isFillViewport = true }
+        val list = LinearLayout(context).apply {
+            orientation = VERTICAL
+            setPadding(dp(6), dp(4), dp(6), dp(4))
+        }
+        if (clipboardItems.isEmpty()) {
+            list.addView(TextView(context).apply {
+                text = "Copy text or a screenshot, then open Clipboard.\nImages paste in apps that support image input."
+                setTextColor(palette.muted)
+                textSize = 14f
+                gravity = Gravity.CENTER
+                setPadding(dp(8), dp(16), dp(8), dp(16))
+            })
+        }
+        for (entry in clipboardItems) {
+            val item = LinearLayout(context).apply {
+                orientation = HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(10), dp(6), dp(10), dp(6))
+                background = keyBackground(action = true)
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { vib(); listener.onClipboardPaste(entry) }
+            }
+            if (entry is ClipboardEntry.Image) {
+                val image = ImageView(context).apply {
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    val path = File(ClipboardImageProvider.directory(context), entry.id).path
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    runCatching { BitmapFactory.decodeFile(path, bounds) }
+                    var sample = 1
+                    while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 240) sample *= 2
+                    val options = BitmapFactory.Options().apply { inSampleSize = sample }
+                    runCatching { setImageBitmap(BitmapFactory.decodeFile(path, options)) }
+                }
+                item.addView(image, LayoutParams(dp(72), dp(54)))
+            }
+            item.addView(TextView(context).apply {
+                text = when (entry) {
+                    is ClipboardEntry.Text -> entry.value
+                    is ClipboardEntry.Image -> "Screenshot / image"
+                }
+                setTextColor(palette.text)
+                textSize = 14f
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(dp(6), 0, 0, 0)
+            }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+            list.addView(item, LayoutParams(LayoutParams.MATCH_PARENT, dp(64)).apply {
+                bottomMargin = dp(4)
+            })
+        }
+        scroll.addView(list)
+        addView(scroll, LayoutParams(LayoutParams.MATCH_PARENT, dp(heightDp)))
     }
 
     private fun letters(s: String): List<Key> = s.map { c ->
@@ -562,3 +665,4 @@ class KeyboardView(context: Context, private val listener: Listener) : LinearLay
         }
     }
 }
+

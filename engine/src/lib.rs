@@ -491,7 +491,7 @@ fn confident_replacement(word: &str, previous: &str) -> Option<&'static str> {
     let ranked = ranked_candidates(word, previous);
     let &(score, cost, candidate) = ranked.first()?;
     let frequency = dictionary().get(candidate)?.iter().copied().max()?;
-    let margin = if len == 3 || cost > 100 { 16 } else { 12 };
+    let margin = if len == 3 || cost > 120 { 16 } else { 12 };
     if ranked.get(1).is_some_and(|next| next.0 < score + margin) {
         return None;
     }
@@ -500,6 +500,7 @@ fn confident_replacement(word: &str, previous: &str) -> Option<&'static str> {
     if (cost <= 60 && (len >= 4 || frequency >= 26))
         || (cost == 100 && len >= 5 && (frequency >= 26 || len != candidate.chars().count()))
         || (cost <= 120 && len >= 6 && frequency >= 26)
+        || (cost <= 155 && len >= 8 && frequency >= 26)
     {
         Some(candidate)
     } else {
@@ -693,6 +694,16 @@ mod tests {
     }
 
     #[test]
+    fn current_feedback_typos() {
+        assert_eq!(
+            correct("добавь буыер обмпна со скриншотами. сам аидишь, нихуя не работает"),
+            "добавь буфер обмена со скриншотами. сам видишь, нихуя не работает"
+        );
+        assert_eq!(correct("квикдок квикклаву quickdock quickkeyboard"), "квикдок квикклаву quickdock quickkeyboard");
+        assert_eq!(correct("wydaje mi się, że language działa"), "wydaje mi się, że language działa");
+    }
+
+    #[test]
     fn multi_edit_search_uses_full_frequency_data() {
         assert!(possible_two_edits(&['a', 'b', 'c'], &['a', 'd', 'e']));
         assert!(!possible_two_edits(&['a', 'b', 'c'], &['x', 'y', 'z']));
@@ -708,3 +719,4 @@ mod tests {
         assert!(suggest(&text).is_empty());
     }
 }
+

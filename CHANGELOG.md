@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.5 preview
+- Enable explicitly selected local autocorrection in ordinary chat fields even when editors request no Android suggestions. Preserve password, URI and email protections.
+- Add a verified surrounding-text fallback for editors that do not provide absolute snapshots. Preload the native lexicon and expand high-confidence multi-edit correction.
+- Clipboard panel: session-only text and image/screenshot history, thumbnail previews, clear control, local-only storage and Android rich-content paste. Image paste requires support from the receiving app. Clipboard disabled in protected/private fields.
+
 ## 0.1.2 — autocorrection preview
 
 - Auto-correct unique high-confidence single-edit matches after the idle delay, plus reviewed typos.
@@ -37,3 +42,4 @@ This is an experimental first iteration; see device-testing checklist before rel
 - Faster correction after word boundaries; 1-second default idle delay.
 - Candidate search for multiple adjacent-key mistakes across common multilingual words.
 - Contextual Russian short-word corrections and real-world typo regressions.
+

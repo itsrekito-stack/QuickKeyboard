@@ -103,7 +103,7 @@ class SettingsActivity : Activity() {
             setBackgroundColor(surface)
             minLines = 2
             maxLines = 4
-            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             // Testing here must not create persistent drafts or restore field content.
             isSaveEnabled = false
             isFocusable = true
@@ -288,3 +288,4 @@ class SettingsActivity : Activity() {
         })
     }
 }
+

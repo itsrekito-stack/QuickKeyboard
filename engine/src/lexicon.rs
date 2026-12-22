@@ -2,6 +2,11 @@
 //! Weights approximate relative commonness, not measured corpus frequencies.
 
 pub const PROTECTED: &[&str] = &[
+    "квикдок",
+    "квикклава",
+    "квикклаву",
+    "субагент",
+    "субагентом",
     "тож",
     "оч",
     "accuracy",
@@ -539,6 +544,12 @@ pub const PROTECTED: &[&str] = &[
 // Only manually reviewed unambiguous or near-unambiguous spelling errors are
 // eligible for automatic replacement. Strong single-edit dictionary matches may also be corrected.
 pub const SAFE_TYPOS: &[(&str, &str)] = &[
+    ("буыер", "буфер"),
+    ("обмпна", "обмена"),
+    ("аидишь", "видишь"),
+    ("сабагентом", "субагентом"),
+    ("скриншотми", "скриншотами"),
+    ("автокоррекцич", "автокоррекция"),
     ("симаолв", "символы"),
     ("символв", "символы"),
     ("симаолы", "символы"),
@@ -2441,3 +2452,4 @@ pub const BIGRAMS: &[(&str, &str)] = &[
     ("chcę", "pobrać"),
     ("nowa", "wersja"),
 ];
+

@@ -11,8 +11,8 @@ android {
         applicationId = "com.quickkeyboard.ime"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.1.4"
+        versionCode = 6
+        versionName = "0.1.5"
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
     signingConfigs {
@@ -43,3 +43,4 @@ android {
 dependencies {
     testImplementation("junit:junit:4.13.2")
 }
+
